@@ -83,7 +83,8 @@ function giveUp(text: string): void {
 }
 
 const isCalledFromPackage = (): boolean => {
-  const [, , , caller = ''] = new Error().stack?.split('\n') ?? [];
+  // as text, Error.prepareStackTrace can be replaced
+  const [, , , caller = ''] = String(new Error().stack).split('\n');
   return /[\\/]node_modules[\\/]/.test(caller);
 };
 
