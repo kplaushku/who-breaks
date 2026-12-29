@@ -11,7 +11,7 @@ let files = 0;
 export const temporaryFile = (name: string): string => join(folder, `${files++}-${name}`);
 
 export const documentFile = (document: object): string => {
-  const file = temporaryFile('openapi.yaml');
+  const file = temporaryFile('openapi.json');
   writeFileSync(file, JSON.stringify(document));
   return file;
 };

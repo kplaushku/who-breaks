@@ -196,7 +196,7 @@ test('a consumer whose copy names the path parameter differently is still found'
 });
 
 test('a consumer whose calls are all unknown is refused, because it would never be hit', () => {
-  assert.throws(() => run(before, [usage({}, 'shop', 'GET /carts')]), /nothing that shop calls is in .*openapi\.yaml/);
+  assert.throws(() => run(before, [usage({}, 'shop', 'GET /carts')]), /nothing that shop calls is in .*openapi\.json/);
 });
 
 test('another kind of success is listed for every caller', () => {

@@ -434,6 +434,34 @@ suite('a schema used in several places', () => {
   });
 });
 
+suite('blocks that lead to one another', () => {
+  const either = (name: string) => ({ oneOf: [text, ref(name)] });
+
+  test('are all changed if one of them is, and no others', () => {
+    const linked = (more: object) => ({
+      A: object({ b: either('B') }),
+      B: object({ a: either('A'), ...more }),
+      C: object({ c: either('C') }),
+    });
+    const root = object({ first: either('A'), second: either('B'), third: either('C') });
+    const found = changes(withSchema(root, linked({ n: text })), withSchema(root, linked({ n: number })));
+    const expected = ['body.first changed inside oneOf', 'body.second changed inside oneOf'];
+    assert.deepEqual(found, [
+      ...expected.map((change) => `request ${change}`),
+      ...expected.map((change) => `200 ${change}`),
+    ]);
+  });
+
+  test('are compared in seconds when there are thousands', { timeout: 30_000 }, () => {
+    const names = Array.from({ length: 1000 }, (_, index) => `S${index}`);
+    const links = (index: number) =>
+      Array.from({ length: 10 }, (_, i) => [`f${i}`, either(`S${(index * 7 + i * 131 + 1) % 1000}`)]);
+    const schemas = Object.fromEntries(names.map((name, index) => [name, object(Object.fromEntries(links(index)))]));
+    const root = object(Object.fromEntries(names.map((name) => [name, ref(name)])));
+    assert.deepEqual(changes(withSchema(root, schemas), withSchema(root, schemas)), []);
+  });
+});
+
 test('a discriminator without oneOf also covers the schemas that extend it', () => {
   const pets = (cat: object) => {
     const Pet = object({ kind: text }, ['kind'], { discriminator: { propertyName: 'kind' } });

@@ -1,4 +1,5 @@
-import { type Change, compareSpecs, covers, isSame } from './compare.ts';
+import { type Change, compareSpecs, covers } from './compare.ts';
+import { sameness } from './same.ts';
 import { sameValue } from './schema.ts';
 import { operationKey, type Spec } from './spec.ts';
 import { callsTo, type Facts, parentOf, steps, type Usage, UsageError } from './usage.ts';
@@ -90,10 +91,11 @@ function touches(used: string[], changed: string[]): boolean {
 }
 
 function notCompared(before: Spec, after: Spec): string[] {
-  const notes = isSame(before.webhooks, after.webhooks, [before, after]) ? [] : ['webhooks changed'];
+  const isSame = sameness(before, after);
+  const notes = isSame(before.webhooks, after.webhooks) ? [] : ['webhooks changed'];
   for (const [key, { name, callbacks }] of before.operations) {
     const now = after.operations.get(key);
-    if (now && !isSame(callbacks, now.callbacks, [before, after])) notes.push(`the callbacks of ${name} changed`);
+    if (now && !isSame(callbacks, now.callbacks)) notes.push(`the callbacks of ${name} changed`);
   }
   return notes.map((note) => `${note}, and are not compared`);
 }
