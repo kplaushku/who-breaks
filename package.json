@@ -31,7 +31,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"fs.chmodSync('dist/cli.js', 0o755)\"",
     "prepare": "npm run build",
     "check": "tsc && biome ci .",
     "test": "node --test 'test/*.test.ts'",
