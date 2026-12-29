@@ -31,9 +31,18 @@ const EXACT_LIMITS = ['pattern', 'format', 'multipleOf', 'uniqueItems', 'content
 
 const BLOCKS = [
   ...['oneOf', 'anyOf', 'not', 'if', 'then', 'else', 'discriminator', 'content'],
-  ...['dependentSchemas', 'dependentRequired', 'patternProperties', 'propertyNames', 'unevaluatedProperties'],
+  ...[
+    'dependentSchemas',
+    'dependentRequired',
+    'dependencies',
+    'patternProperties',
+    'propertyNames',
+    'unevaluatedProperties',
+  ],
   ...['prefixItems', 'contains', 'minContains', 'maxContains', 'unevaluatedItems', 'contentSchema'],
 ];
+
+const NOTHING: Raw = { enum: [] };
 
 const isObject = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -45,11 +54,6 @@ export const isWithin = (keyword: string, value: Json | undefined, limit: Json):
   if (UPPER_LIMITS.includes(keyword)) return (value as number) <= (limit as number);
   if (LOWER_LIMITS.includes(keyword)) return (value as number) >= (limit as number);
   return sameValue(value, limit);
-};
-
-const nullableUnion = (branches: Raw[] = []): Raw | undefined => {
-  const rest = branches.filter((branch) => branch.type !== 'null' && branch.const !== null);
-  return rest.length === 1 && rest.length < branches.length ? rest[0] : undefined;
 };
 
 export class Schema {
@@ -76,14 +80,14 @@ export class Schema {
     const values = this.#readValues();
     this.types = this.#readTypes(values);
     this.values = values?.filter((value) => value !== null);
-    this.default = this.#all('default')[0];
+    this.default = parts.find((part) => part.default !== undefined)?.default;
     this.required = new Set(this.#all('required').flat());
     this.#readFields();
     for (const part of parts) {
       this.#readLimits(part);
       for (const keyword of BLOCKS) {
         const value = part[keyword];
-        if (value === undefined || (keyword.endsWith('Of') && nullableUnion(value))) continue;
+        if ((value ?? null) === null || (keyword.endsWith('Of') && spec.orNull(part, keyword))) continue;
         this.blocks.push([keyword, keyword === 'discriminator' ? spec.withSubtypes(part) : value]);
       }
     }
@@ -94,9 +98,12 @@ export class Schema {
     return this.#properties;
   }
 
-  get items(): Schema | undefined {
-    const raws = this.#all('items');
-    return raws.length ? this.#child(raws) : undefined;
+  get items(): Schema {
+    return this.#child(this.#all('items'));
+  }
+
+  get anything(): Schema {
+    return this.#child([]);
   }
 
   get additional(): Schema | false | undefined {
@@ -110,7 +117,7 @@ export class Schema {
     if (!content) return undefined;
     return new Map(
       Object.entries(content).map(([type, value]) => {
-        const name = type.toLowerCase().replace(/\s*;\s*charset=[^;]*/, '');
+        const name = type.toLowerCase().replace(/\s*;\s*charset="?utf-8"?/, '');
         return [name, this.spec.schema([value?.schema], this.#role, !/json|\*/.test(name))];
       }),
     );
@@ -122,7 +129,7 @@ export class Schema {
 
   // biome-ignore lint/suspicious/noExplicitAny: see Raw
   #all(keyword: string): any[] {
-    return this.#parts.flatMap((part) => (part[keyword] === undefined ? [] : [part[keyword]]));
+    return this.#parts.flatMap((part) => ((part[keyword] ?? null) === null ? [] : [part[keyword]]));
   }
 
   #readFields(): void {
@@ -138,10 +145,12 @@ export class Schema {
       this.#fields.delete(name);
       this.required.delete(name);
     }
+    for (const name of this.required) if (!this.#fields.has(name)) this.#fields.set(name, []);
   }
 
   #readValues(): Json[] | undefined {
-    const lists: Json[][] = [...this.#all('enum'), ...this.#all('const').map((value) => [value])];
+    const constants = this.#parts.flatMap((part) => (part.const === undefined ? [] : [[part.const]]));
+    const lists: Json[][] = [...this.#all('enum'), ...constants];
     if (!lists.length) return undefined;
     return lists.reduce((a, b) => a.filter((value) => b.some((other) => sameValue(value, other, this.text))));
   }
@@ -150,9 +159,10 @@ export class Schema {
     const declared: string[][] = this.#all('type').map((type) => [type].flat());
     const types = new Set(declared.length ? declared.reduce(commonTypes) : this.#inferTypes(values));
     const nullable = this.#parts.some(
-      (part) => part.nullable === true || nullableUnion(part.anyOf) || nullableUnion(part.oneOf),
+      (part) => part.nullable === true || this.spec.orNull(part, 'anyOf') || this.spec.orNull(part, 'oneOf'),
     );
-    return nullable ? types.add('null') : types;
+    if (nullable) types.add('null');
+    return types.size ? types : types.add('nothing');
   }
 
   #inferTypes(values: Json[] | undefined): string[] {
@@ -206,6 +216,8 @@ export class Spec {
   readonly #ids = new WeakMap<object, number>();
   readonly #schemas = new Map<string, Schema>();
   readonly #basePaths: string[];
+  /** OpenAPI 3.0 ignores siblings of $ref, 3.1 applies them. */
+  readonly #refStandsAlone: boolean;
   #nextId = 0;
 
   constructor(file: string) {
@@ -215,6 +227,7 @@ export class Spec {
     if (!/^3\.[01](\.|$)/.test(version)) {
       throw new SpecError(`${file}: only OpenAPI 3.0 and 3.1 are supported, and this document says ${version}`);
     }
+    this.#refStandsAlone = version.startsWith('3.0');
     for (const [path, raw] of Object.entries<Raw>(this.#root.paths ?? {})) {
       const item = this.deref(raw);
       for (const method of METHODS) {
@@ -247,36 +260,47 @@ export class Spec {
     return schema;
   }
 
-  deref(node: Raw): Raw {
-    let target = node;
-    for (let hops = 0; typeof target?.$ref === 'string'; hops++) {
+  deref<T>(node: T, isSchema = false): T {
+    let target = node as Raw;
+    for (let hops = 0; isObject(target) && typeof target.$ref === 'string'; hops++) {
+      if (isSchema && !this.#refStandsAlone && Object.keys(target).length > 1) break;
       if (hops > 100) throw new SpecError(`${this.file}: $ref ${target.$ref} only leads back to itself`);
       target = this.#follow(target.$ref);
     }
-    return target;
+    return target as T;
   }
 
   /** All schemas that apply through $ref, allOf and "or null". */
   expand(raws: unknown[]): Raw[] {
-    const refStandsAlone = String(this.#root.openapi).startsWith('3.0');
     const found = new Set<Raw>();
-    const visit = (raw: unknown): void => {
+    const visit = (written: unknown): void => {
+      const raw = written === false ? NOTHING : written;
       if (!isObject(raw) || found.has(raw)) return;
       found.add(raw);
       const unsupported = ['$dynamicRef', '$recursiveRef'].find((keyword) => raw[keyword]);
       if (unsupported) throw new SpecError(`${this.file}: ${unsupported} is not supported`);
       if (typeof raw.$ref === 'string') visit(this.#follow(raw.$ref));
-      if (typeof raw.$ref === 'string' && refStandsAlone) return;
-      for (const included of [...(raw.allOf ?? []), nullableUnion(raw.anyOf), nullableUnion(raw.oneOf)])
+      if (typeof raw.$ref === 'string' && this.#refStandsAlone) return;
+      for (const included of [...(raw.allOf ?? []), this.orNull(raw, 'anyOf'), this.orNull(raw, 'oneOf')])
         visit(included);
     };
     raws.forEach(visit);
-    // OpenAPI 3.0 ignores siblings of $ref, 3.1 applies them.
     const says = [...found].filter(
-      (raw) => typeof raw.$ref !== 'string' || (!refStandsAlone && Object.keys(raw).length > 1),
+      (raw) => typeof raw.$ref !== 'string' || (!this.#refStandsAlone && Object.keys(raw).length > 1),
     );
     if (found.size && !says.length) throw new SpecError(`${this.file}: a $ref only leads back to itself`);
     return says;
+  }
+
+  orNull(raw: Raw, keyword: string): Raw | undefined {
+    const branches: Raw[] = raw[keyword] ?? [];
+    const rest = branches.filter((branch) => branch.type !== 'null' && branch.const !== null);
+    const [other] = rest;
+    if (!other || rest.length > 1 || branches.length === 1) return undefined;
+    // null would match both branches, so oneOf rejects it
+    const target = this.deref(other, true);
+    const isTwice = keyword === 'oneOf' && (target.nullable === true || [target.type].flat().includes('null'));
+    return isTwice ? undefined : other;
   }
 
   withSubtypes(part: Raw): Json {
@@ -289,6 +313,7 @@ export class Spec {
     const raw: Raw = item[method];
     const pathParameters = [...path.matchAll(/\{([^}]+)\}/g)].map((match) => match[1] as string);
     const places: Raw = { path: group(), query: group(), header: group(), cookie: group() };
+    for (const index of pathParameters.keys()) put(places.path, `${index}`, { [STYLE]: 'simple' }, true);
     for (const written of [...(item.parameters ?? []), ...(raw.parameters ?? [])]) {
       const parameter = this.deref(written);
       const { in: place, name, content } = parameter;
@@ -303,7 +328,7 @@ export class Spec {
     const request = group();
     for (const [place, properties] of Object.entries(places)) put(request, place, properties, true);
     const body = this.deref(raw.requestBody);
-    if (Object.keys(body?.content ?? {}).length) put(request, 'body', { [MEDIA]: body?.content }, body?.required);
+    if (body) put(request, 'body', { [MEDIA]: body.content ?? {} }, body.required);
     return {
       name: `${method.toUpperCase()} ${path}`,
       path,
@@ -320,15 +345,15 @@ export class Spec {
     };
   }
 
-  #response({ headers = {}, content = {} }: Raw): Schema {
+  #response({ headers, content }: Raw): Schema {
     const header = group();
-    for (const [name, written] of Object.entries<Raw>(headers)) {
+    for (const [name, written] of Object.entries<Raw>(headers ?? {})) {
       const { schema, required } = this.deref(written);
       put(header, name.toLowerCase(), { allOf: [schema] }, required);
     }
     const message = group();
     put(message, 'header', header, true);
-    if (Object.keys(content).length) put(message, 'body', { [MEDIA]: content }, true);
+    if (Object.keys(content ?? {}).length) put(message, 'body', { [MEDIA]: content }, true);
     return this.schema([message], 'response', true);
   }
 
