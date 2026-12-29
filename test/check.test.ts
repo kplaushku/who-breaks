@@ -88,6 +88,25 @@ suite('a field that disappears from a response', () => {
   });
 });
 
+test('a status is looked up in the document the way a client would, from the exact one to 2XX to default', () => {
+  const documented = (status: string, phone: boolean) =>
+    edited((operation) => {
+      const { 200: ok } = operation.responses;
+      if (!phone) delete response(operation).buyer.properties.phone;
+      operation.responses = { [status]: ok };
+    });
+  const readsPhone = usage(reading('body.buyer.phone'));
+  const files = (status: string) => [documented(status, true), documented(status, false)].map(documentFile);
+  for (const status of ['200', '2XX', 'default']) {
+    const [old = '', now = ''] = files(status);
+    const { breaking } = check(new Spec(old), new Spec(now), [readsPhone], []);
+    assert.deepEqual(
+      breaking.map(({ side, path, hits }) => [side, path, hits.length]),
+      [[status, 'body.buyer.phone', 1]],
+    );
+  }
+});
+
 test('a change to map entries is noticed by whoever reads any key, and one to a single key too', () => {
   const entries = edited((operation) => {
     response(operation).rates.additionalProperties = { type: 'number' };
