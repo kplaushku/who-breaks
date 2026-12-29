@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers'; // the global one is often mocked
 import type { Schema } from './schema.ts';
 import { mediaFor } from './spec.ts';
 import { field } from './usage.ts';
@@ -50,9 +51,9 @@ export function watchResponse(response: Response, media: Map<string, Schema> | u
 
 function noteStream(stream: ReadableStream, noteAll: () => void): void {
   if (typeof stream.getReader !== 'function') noteAll();
-  if (typeof stream.getReader !== 'function') return;
   for (const name of ['getReader', 'pipeTo', 'pipeThrough', 'tee', 'values', Symbol.asyncIterator] as const) {
     const method = stream[name] as (...args: unknown[]) => unknown;
+    if (typeof method !== 'function') continue;
     const noting = (...args: unknown[]) => {
       noteAll();
       return method.apply(stream, args);
@@ -67,7 +68,6 @@ interface Taker {
 }
 
 const expected = new Map<string, Taker[]>();
-const { setImmediate } = globalThis;
 
 /** ky, ofetch, openapi-fetch and axios read text and call JSON.parse. This links the two. */
 function expectParse(text: string, taker: Taker): void {

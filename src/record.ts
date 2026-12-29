@@ -6,6 +6,8 @@ import { childAt, replaceGlobals, schemaFor, watchResponse } from './watch.ts';
 
 type Fetch = typeof globalThis.fetch;
 
+const { parse } = JSON; // the original, before replaceGlobals
+
 export interface RecordOptions {
   /** Name shown in reports. */
   consumer: string;
@@ -117,7 +119,7 @@ function describeCall(
   if (body !== undefined) {
     try {
       const schema = schemaFor(request.properties.get('body')?.media, headers);
-      parts.push(contents(JSON.parse(body), schema, 'body', test));
+      parts.push(contents(parse(body), schema, 'body', test));
     } catch {
       parts.push(everything('body', test));
     }
