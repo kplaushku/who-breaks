@@ -42,7 +42,7 @@ export const steps = (path: string): string[] => {
   return found;
 };
 
-const parentOf = (path: string): string => path.replace(/(\.[\w$*-]+|\[\]|\{\}|\["(?:[^"\\]|\\.)*"\])$/, '');
+export const parentOf = (path: string): string => path.replace(/(\.[\w$*-]+|\[\]|\{\}|\["(?:[^"\\]|\\.)*"\])$/, '');
 
 const ancestorsOf = (path: string): string[] => {
   const parent = parentOf(path);
