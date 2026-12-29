@@ -106,19 +106,10 @@ suite('what a call sends', () => {
     assert.doesNotMatch(file, /tea|gift|hi/);
   });
 
-  test('includes forms, whose nested values cannot be taken apart', async () => {
-    const form = new FormData();
-    form.append('method', 'cash');
-    form.append('customer', '{"email":"ada@example.com"}');
-    const { sends, values } = await sendsOf(post(form));
-    assert.deepEqual(sends, ['body', 'body.customer', 'body.customer.**', 'body.method']);
-    assert.deepEqual(values, { 'body.method': ['cash'] });
-    const encoded = await sendsOf(post(new URLSearchParams({ method: 'card' })));
-    assert.deepEqual(encoded.sends, ['body', 'body.method']);
-  });
-
-  test('is unknown for bodies that are not data', async () => {
-    assert.deepEqual((await sendsOf(post('<order/>'))).sends, ['body', 'body.**']);
+  test('is unknown for bodies that are not JSON', async () => {
+    for (const body of ['<order/>', new URLSearchParams({ method: 'card' }), new Blob(['x'])]) {
+      assert.deepEqual((await sendsOf(post(body))).sends, ['body', 'body.**']);
+    }
     const stream = { method: 'POST', body: new Blob(['{}']).stream(), duplex: 'half' } as RequestInit;
     assert.deepEqual((await sendsOf([orders, stream])).sends, ['body', 'body.**']);
   });

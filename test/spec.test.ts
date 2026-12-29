@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { suite, test } from 'node:test';
-import { type Schema, Spec } from '../src/spec.ts';
+import type { Schema } from '../src/schema.ts';
+import { Spec } from '../src/spec.ts';
 import { documentFile, json, temporaryFile } from './support.ts';
 
 const text = { type: 'string' };
@@ -43,7 +44,7 @@ suite('a schema', () => {
     assert.equal(summary(schema).fields, 'id price state?');
     const price = schema.properties.get('price');
     assert.deepEqual([...(price?.types ?? [])], ['integer']);
-    assert.deepEqual(Object.fromEntries(price?.limits ?? []), { minimum: 5, maxLength: 7 });
+    assert.deepEqual(Object.fromEntries(price?.limits ?? []), { minimum: [0, 5], maxLength: [7, 9] });
     assert.deepEqual(schema.properties.get('state')?.values, ['b']);
   });
 
@@ -60,7 +61,7 @@ suite('a schema', () => {
     for (const [schema, version] of spellings) {
       const read = bodyOf(schema, { components, version });
       assert.equal(summary(read).types, 'null object', JSON.stringify(schema));
-      assert.deepEqual(read.blocks, []);
+      assert.equal(read.blocks.size, 0);
     }
     assert.equal(summary(bodyOf({ enum: ['a', null] })).types, 'null string');
   });

@@ -219,9 +219,9 @@ test('what cannot be checked is said', () => {
   assert.deepEqual(
     run(after, [shop]).notes.map((note) => note.replace(/which .* does/, 'which <old> does')),
     [
+      'webhooks changed, and are not compared',
+      'the callbacks of PUT /orders/{id} changed, and are not compared',
       'shop calls GET /carts, which <old> does not describe',
-      'webhooks changed: what an API calls is not compared',
-      'the callbacks of PUT /orders/{id} changed: what an API calls is not compared',
     ],
   );
 });
