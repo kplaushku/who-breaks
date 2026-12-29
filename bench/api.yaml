@@ -1,0 +1,382 @@
+# examples are the answers of the mock server
+openapi: 3.1.0
+info: { title: Tea shop, version: 1.0.0 }
+servers: [{ url: https://api.tea.example/v1 }]
+security: [{ token: [] }]
+paths:
+  /products:
+    get:
+      summary: Lists products
+      parameters:
+        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: sort, schema: { type: string, enum: [name, price, newest] } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          description: One page of products
+          headers:
+            X-Total-Count: { required: true, schema: { type: integer, examples: [41] } }
+            Link: { schema: { type: string, examples: ['</products?page=2>; rel="next"'] } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, perPage]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Product" } }
+                  page: { type: integer, x-mock: { query: page }, examples: [1] }
+                  perPage: { type: integer, x-mock: { query: perPage }, examples: [20] }
+  /products/{sku}:
+    parameters:
+      - { in: path, name: sku, required: true, schema: { type: string, maxLength: 20 } }
+    get:
+      summary: One product
+      responses:
+        "200":
+          {
+            description: The product,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Product" } } },
+          }
+        "404": { $ref: "#/components/responses/Problem" }
+  /categories:
+    get:
+      summary: The tree of categories
+      responses:
+        "200":
+          description: Top level categories
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Category" } } } }
+  /exchange-rates:
+    get:
+      summary: Rates of the day
+      parameters:
+        - { in: query, name: base, schema: { type: string, enum: [EUR, USD], default: EUR } }
+      responses:
+        "200":
+          description: Rates by currency
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [base, rates]
+                properties:
+                  base: { type: string, x-mock: { query: base }, examples: [EUR] }
+                  date: { type: string, format: date, examples: ["2026-12-01"] }
+                  rates:
+                    {
+                      type: object,
+                      additionalProperties: { type: number, examples: [2, 4] },
+                      examples: [{ USD: 1, GBP: 1 }],
+                    }
+  /orders:
+    get:
+      summary: Lists orders
+      parameters:
+        - { in: query, name: status, schema: { type: array, items: { $ref: "#/components/schemas/OrderStatus" } } }
+        - { in: query, name: placedAfter, schema: { type: string, format: date } }
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200":
+          description: One page of orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Order" } }
+                  nextPage: { type: [integer, "null"], examples: [2] }
+    post:
+      summary: Places an order
+      parameters:
+        - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewOrder" } } }
+      responses:
+        "201":
+          { description: The order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+  /orders/{orderId}:
+    parameters:
+      - { in: path, name: orderId, required: true, schema: { type: string } }
+    get:
+      summary: One order
+      responses:
+        "200":
+          { description: The order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      summary: Changes an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                status: { $ref: "#/components/schemas/OrderStatus" }
+                note: { type: [string, "null"], maxLength: 200 }
+      responses:
+        "200":
+          { description: The order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Cancels an order
+      responses:
+        "204": { description: Cancelled }
+        "409": { $ref: "#/components/responses/Problem" }
+  /orders/{orderId}/shipments:
+    post:
+      summary: Ships an order
+      parameters:
+        - { in: path, name: orderId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [carrier, parcels]
+              properties:
+                carrier: { type: string, enum: [post, courier, bike] }
+                parcels:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [grams]
+                    properties:
+                      grams: { type: integer, minimum: 1, maximum: 30000 }
+                      fragile: { type: boolean }
+                insuredFor: { $ref: "#/components/schemas/Money" }
+      responses:
+        "201":
+          {
+            description: The shipment,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Shipment" } } },
+          }
+  /orders/{orderId}/refunds:
+    post:
+      summary: Refunds part of an order
+      parameters:
+        - { in: path, name: orderId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount, reason]
+              properties:
+                amount: { $ref: "#/components/schemas/Money" }
+                reason: { type: string, enum: [damaged, late, regret, other] }
+                comment: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: The refund
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, amount, state]
+                properties:
+                  id: { type: string, examples: [RF-7] }
+                  amount: { $ref: "#/components/schemas/Money" }
+                  state: { type: string, enum: [pending, done, failed], examples: [pending] }
+                  expectedOn: { type: string, format: date, examples: ["2026-12-09"] }
+  /shipments/{shipmentId}:
+    get:
+      summary: One shipment
+      parameters:
+        - { in: path, name: shipmentId, required: true, schema: { type: string } }
+      responses:
+        "200":
+          {
+            description: The shipment,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Shipment" } } },
+          }
+        "404": { $ref: "#/components/responses/Problem" }
+  /invoices:
+    get:
+      summary: Invoices of a month
+      parameters:
+        - { in: query, name: month, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }
+        - $ref: "#/components/parameters/Page"
+      responses:
+        "200":
+          description: Invoices
+          headers:
+            X-Total-Count: { required: true, schema: { type: integer, examples: [2] } }
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Invoice" } }
+  /stock:
+    get:
+      summary: Stock levels as a file
+      responses:
+        "200":
+          {
+            description: One line per product,
+            content: { text/csv: { schema: { type: string, examples: ["sku,left\nTEA-1,12\n"] } } },
+          }
+  /customers/{customerId}:
+    parameters:
+      - { in: path, name: customerId, required: true, schema: { type: string } }
+    get:
+      summary: One customer
+      responses:
+        "200":
+          {
+            description: The customer,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } },
+          }
+        "404": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    token: { type: http, scheme: bearer }
+  parameters:
+    Page: { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+    PerPage: { in: query, name: perPage, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  responses:
+    Problem:
+      description: What went wrong
+      content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  schemas:
+    Problem:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, examples: [Not possible] }
+        detail: { type: string, examples: [The order has been shipped] }
+        code: { type: string, examples: [E17] }
+    Money:
+      type: object
+      required: [cents, currency]
+      properties:
+        cents: { type: integer, minimum: 0, examples: [1250, 480] }
+        currency: { type: string, enum: [EUR, USD, GBP], examples: [EUR] }
+    Address:
+      type: object
+      required: [id, street, city, country]
+      properties:
+        id: { type: string, readOnly: true, examples: [AD-3] }
+        street: { type: string, maxLength: 80, examples: [Via Roma 1] }
+        city: { type: string, examples: [Turin, Pisa] }
+        zip: { type: string, examples: ["10121"] }
+        country: { type: string, minLength: 2, maxLength: 2, examples: [IT] }
+    Product:
+      type: object
+      required: [sku, name, price, tags]
+      properties:
+        sku: { type: string, examples: [TEA-1, CUP-4] }
+        name: { type: string, examples: [Sencha, Tea bowl] }
+        description: { type: string, examples: [Green tea from Shizuoka] }
+        price: { $ref: "#/components/schemas/Money" }
+        stock: { type: integer, minimum: 0, examples: [12, 3] }
+        tags: { type: array, items: { type: string, examples: [green, organic] } }
+        rating: { type: [number, "null"], minimum: 0, maximum: 5, examples: [4] }
+        discontinued: { type: boolean, examples: [false] }
+    Category:
+      type: object
+      required: [slug, name, children]
+      properties:
+        slug: { type: string, examples: [tea, cups] }
+        name: { type: string, examples: [Tea, Cups] }
+        position: { type: integer, examples: [1, 2] }
+        children: { type: array, items: { $ref: "#/components/schemas/Category" } }
+    OrderStatus: { type: string, enum: [new, paid, packed, shipped, cancelled], examples: [paid] }
+    OrderLine:
+      type: object
+      required: [sku, quantity]
+      properties:
+        sku: { type: string, examples: [TEA-1, CUP-4] }
+        quantity: { type: integer, minimum: 1, maximum: 99, examples: [2, 1] }
+        giftWrap: { type: boolean, examples: [true, false] }
+    NewOrder:
+      type: object
+      additionalProperties: false
+      required: [lines, email, shipTo, payment]
+      properties:
+        lines: { type: array, minItems: 1, items: { $ref: "#/components/schemas/OrderLine" } }
+        email: { type: string, format: email }
+        shipTo: { $ref: "#/components/schemas/Address" }
+        payment: { type: string, enum: [card, transfer, voucher] }
+        coupon: { type: string, maxLength: 12 }
+        note: { type: string }
+        metadata: { type: object, additionalProperties: { type: string } }
+    Order:
+      allOf:
+        - type: object
+          required: [id, status, placedAt]
+          properties:
+            id: { type: string, examples: [OR-1, OR-2] }
+            status: { $ref: "#/components/schemas/OrderStatus" }
+            placedAt: { type: string, format: date-time, examples: ["2026-12-01T09:30:00Z", "2026-12-01T08:15:00Z"] }
+        - type: object
+          required: [lines, total, customer]
+          properties:
+            lines: { type: array, items: { $ref: "#/components/schemas/OrderLine" } }
+            total: { $ref: "#/components/schemas/Money" }
+            discount: { $ref: "#/components/schemas/Money" }
+            customer: { $ref: "#/components/schemas/Customer" }
+            note: { type: [string, "null"], examples: [Ring twice] }
+            metadata:
+              { type: object, additionalProperties: { type: string, examples: [web] }, examples: [{ source: web }] }
+            internalRef: { type: string, examples: [X-99] }
+    Customer:
+      type: object
+      required: [id, name, address]
+      properties:
+        id: { type: string, examples: [CU-5] }
+        name: { type: string, examples: [Ada, Grace] }
+        email: { type: string, format: email, examples: [ada@example.com] }
+        phone: { type: string, examples: ["+39 011 000"] }
+        address: { $ref: "#/components/schemas/Address" }
+        loyalty:
+          type: object
+          required: [tier]
+          properties:
+            tier: { type: string, enum: [none, silver, gold], examples: [silver] }
+            points: { type: integer, examples: [120] }
+    Shipment:
+      type: object
+      required: [id, carrier, events]
+      properties:
+        id: { type: string, examples: [SH-9] }
+        carrier: { type: string, enum: [post, courier, bike], examples: [post] }
+        trackingUrl: { type: [string, "null"], format: uri, examples: ["https://post.example/SH-9"] }
+        parcels: { type: integer, examples: [1] }
+        events:
+          type: array
+          items:
+            type: object
+            required: [at, what]
+            properties:
+              at: { type: string, format: date-time, examples: ["2026-12-02T08:00:00Z", "2026-12-03T10:00:00Z"] }
+              what:
+                { type: string, enum: [collected, in transit, delivered, returned], examples: [collected, in transit] }
+              where: { type: string, examples: [Turin, Milan] }
+    Invoice:
+      type: object
+      required: [number, issuedOn, total, lines]
+      properties:
+        number: { type: string, examples: [2026-101, 2026-102] }
+        issuedOn: { type: string, format: date, examples: ["2026-11-03", "2026-11-20"] }
+        total: { $ref: "#/components/schemas/Money" }
+        vat: { type: number, examples: [22] }
+        paid: { type: boolean, examples: [true, false] }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [text, net]
+            properties:
+              text: { type: string, examples: [Sencha, Shipping] }
+              net: { type: integer, examples: [1025, 400] }
+              account: { type: string, examples: ["8400"] }

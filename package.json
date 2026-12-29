@@ -34,7 +34,8 @@
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "check": "tsc && biome ci .",
-    "test": "node --test 'test/*.test.ts'"
+    "test": "node --test 'test/*.test.ts'",
+    "bench": "node bench/run.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
