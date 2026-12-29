@@ -412,6 +412,18 @@ suite('a schema used in several places', () => {
     }
   });
 
+  test('is listed below a place where everything is read, also when it was seen elsewhere before', () => {
+    const people = (Address: object) => {
+      const Person = object({ address: ref('Address') });
+      return withSchema(object({ buyer: ref('Person'), carrier: ref('Person') }), { Person, Address });
+    };
+    const [before, after] = [people(object({ city: text })), people(object({}))];
+    assert.deepEqual(only200(changes(before, after, [reading('body.carrier.**')])), [
+      'body.buyer.address.city removed',
+      'body.carrier.address.city removed',
+    ]);
+  });
+
   test('is compared once in each direction, and does not hang, when two schemas contain each other', () => {
     const pair = (extra: object) => ({
       A: object({ b: ref('B') }),
