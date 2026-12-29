@@ -217,7 +217,9 @@ function* unlistedGaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
   const after = now.additional ?? now.anything;
   if (before && after) yield* gaps(before, after, place);
   else if (before) yield { path, kind: 'removed', detail: isRequest ? 'no longer accepted' : 'no longer sent' };
-  else if (now.additional && !isRequest) yield { path, kind: 'added', detail: 'can now be there' };
+  else if (after && !isRequest && (now.additional || old.additional === false)) {
+    yield { path, kind: 'added', detail: 'can now be there' };
+  }
 }
 
 const into = (place: Place, step: string, name?: string): Place => {

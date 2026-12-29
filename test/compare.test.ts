@@ -160,6 +160,11 @@ const rows: Record<string, Row> = {
     response: 'body{} can now be there',
     request: 'body{} changed type from anything to string',
   },
+  'unlisted fields no longer forbidden': {
+    before: object({}, [], { additionalProperties: false }),
+    after: object({}),
+    response: 'body{} can now be there',
+  },
   'one branch of a oneOf': {
     before: { oneOf: [text, object({ a: text })] },
     after: { oneOf: [text, object({ a: number })] },
