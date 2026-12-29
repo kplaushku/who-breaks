@@ -1,6 +1,6 @@
 import { type Change, compareSpecs, covers, isSame } from './compare.ts';
 import { operationKey, type Spec, sameValue } from './spec.ts';
-import { callsTo, type Facts, parentOf, steps, type Usage } from './usage.ts';
+import { callsTo, type Facts, parentOf, steps, type Usage, UsageError } from './usage.ts';
 
 export interface Hit {
   consumer: string;
@@ -20,6 +20,14 @@ export interface Report {
 }
 
 export function check(before: Spec, after: Spec, usages: Usage[], publicPaths: string[]): Report {
+  for (const { consumer, operations } of usages) {
+    if (Object.keys(operations).some((name) => before.operations.has(operationKey(name)))) continue;
+    // otherwise the wrong document would look like a change without impact
+    throw new UsageError(
+      `nothing that ${consumer} calls is in ${before.file}: is that the document it was recorded with, and does the ` +
+        'path start in the same place?',
+    );
+  }
   const isPublic = publicPaths.map(globPattern);
   const findings = compareSpecs(before, after, usages).map((change) => ({
     ...change,
@@ -41,6 +49,7 @@ function hitOn({ operation, side, path, kind, values }: Change, usage: Usage): H
   if (!calls) return undefined;
   const hit = (how: string, test: string): Hit => ({ consumer: usage.consumer, how, test });
 
+  if (side !== 'request' && path === '' && kind === 'added') return hit('calls it', calls.test);
   if (side !== 'request') {
     const seen = Object.entries(calls.responses).filter(([status]) => covers(operation, side, status));
     const tests = seen.map(([, reads]) => (path === '' ? (reads.status ?? calls.test) : findUse(reads, path)));

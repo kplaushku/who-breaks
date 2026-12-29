@@ -71,7 +71,10 @@ export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change
     for (const status of new Set([...operation.responses.keys(), ...now.responses.keys()])) {
       const old = operation.responses.get(responseKey(operation.responses, status) ?? '');
       const current = now.responses.get(responseKey(now.responses, status) ?? '');
-      if (!old) continue;
+      if (!old) {
+        if (/^[23]/.test(status)) add(status, [{ path: '', kind: 'added', detail: 'response added' }]);
+        continue;
+      }
       if (!current) {
         add(status, [{ path: '', kind: 'removed', detail: 'response removed' }]);
         continue;
@@ -193,9 +196,8 @@ function* fieldGaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
     const wasRequired = old.required.has(name);
     if (isRequest && isRequired && !wasRequired) {
       yield { path, kind: 'required', detail: before ? 'is now required' : 'is new and required' };
-    } else if (!known && (!isRequest || inside.used.length)) {
-      yield { path, kind: 'added', detail: 'added' };
     }
+    if (!known && (!isRequest || inside.used.length)) yield { path, kind: 'added', detail: 'added' };
     if (!isRequest && wasRequired && !isRequired) yield { path, kind: 'optional', detail: 'can now be missing' };
     if (
       isRequest &&
@@ -205,6 +207,10 @@ function* fieldGaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
     ) {
       const [from, to] = [before, after].map((schema) => JSON.stringify(schema.default) ?? 'nothing');
       yield { path, kind: 'default', detail: `changed default from ${from} to ${to}` };
+    }
+    if (now.forbidden.has(name) !== old.forbidden.has(name)) {
+      if (now.forbidden.has(name)) yield { path, kind: 'removed', detail: 'forbidden by another branch of allOf' };
+      else if (!isRequest) yield { path, kind: 'added', detail: 'no longer forbidden by another branch of allOf' };
     }
     if (known) yield* gaps(known, after, inside);
   }

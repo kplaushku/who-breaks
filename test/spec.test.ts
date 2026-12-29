@@ -65,6 +65,13 @@ suite('a schema', () => {
     assert.equal(summary(bodyOf({ enum: ['a', null] })).types, 'null string');
   });
 
+  test('is only nullable if no branch of an allOf forbids it', () => {
+    const orNull = { anyOf: [{ type: 'integer' }, { type: 'null' }] };
+    assert.equal(summary(bodyOf({ allOf: [orNull, { type: 'number' }] })).types, 'integer');
+    assert.equal(summary(bodyOf({ allOf: [orNull, { type: ['number', 'null'] }] })).types, 'integer null');
+    assert.equal(summary(bodyOf({ allOf: [orNull, { minimum: 1 }] })).types, 'integer null');
+  });
+
   test('may contain itself', () => {
     const Category = {
       type: 'object',

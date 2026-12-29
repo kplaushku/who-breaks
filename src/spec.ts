@@ -65,20 +65,26 @@ export class Schema {
   readonly default: Json | undefined;
   readonly limits = new Map<string, Json>();
   readonly required: Set<string>;
+  readonly forbidden = new Set<string>();
   readonly blocks: [keyword: string, value: Json][] = [];
   readonly #parts: Raw[];
   readonly #role: Role;
-  readonly #fields = new Map<string, Raw[]>();
+  readonly #fields = new Map<string, (Raw | undefined)[]>();
   #properties: Map<string, Schema> | undefined;
 
-  constructor(id: string, spec: Spec, parts: Raw[], role: Role, text: boolean) {
+  constructor(id: string, spec: Spec, included: Map<Raw, boolean>, role: Role, text: boolean) {
     this.id = id;
     this.spec = spec;
     this.text = text;
-    this.#parts = parts;
     this.#role = role;
+    const parts = [...included.keys()];
+    this.#parts = parts;
     const values = this.#readValues();
     this.types = this.#readTypes(values);
+    const opinions = [...included].flatMap(([part, isOrNull]) => (isOrNull ? [] : (spec.allowsNull(part) ?? [])));
+    if (opinions.length && opinions.every(Boolean)) this.types.add('null');
+    else if (opinions.length) this.types.delete('null');
+    if (!this.types.size) this.types.add('nothing');
     this.values = values?.filter((value) => value !== null);
     this.default = parts.find((part) => part.default !== undefined)?.default;
     this.required = new Set(this.#all('required').flat());
@@ -123,7 +129,7 @@ export class Schema {
     );
   }
 
-  #child(raws: Raw[]): Schema {
+  #child(raws: (Raw | undefined)[]): Schema {
     return this.spec.schema(raws, this.#role, this.text);
   }
 
@@ -135,12 +141,14 @@ export class Schema {
   #readFields(): void {
     // readOnly is never sent, writeOnly never received
     const hidden = this.#role === 'request' ? 'readOnly' : 'writeOnly';
-    for (const [name, raw] of this.#all('properties').flatMap((group) => Object.entries<Raw>(group))) {
-      const raws = [...(this.#fields.get(name) ?? []), raw];
-      this.#fields.set(name, raws);
+    for (const name of new Set(this.#all('properties').flatMap((group) => Object.keys(group)))) {
+      const others = this.#parts.filter(({ properties }) => properties?.[name] === undefined);
+      const listed = this.#all('properties').map((group) => group[name]);
+      this.#fields.set(name, [...listed, ...others.map((part) => part.additionalProperties || undefined)]);
+      if (others.some((part) => part.additionalProperties === false)) this.forbidden.add(name);
     }
     for (const [name, raws] of this.#fields) {
-      const isHidden = this.spec.expand(raws).some((part) => part[hidden] === true);
+      const isHidden = [...this.spec.expand(raws).keys()].some((part) => part[hidden] === true);
       if (!isHidden && !raws.some((raw: unknown) => raw === false)) continue;
       this.#fields.delete(name);
       this.required.delete(name);
@@ -157,12 +165,7 @@ export class Schema {
 
   #readTypes(values: Json[] | undefined): Set<string> {
     const declared: string[][] = this.#all('type').map((type) => [type].flat());
-    const types = new Set(declared.length ? declared.reduce(commonTypes) : this.#inferTypes(values));
-    const nullable = this.#parts.some(
-      (part) => part.nullable === true || this.spec.orNull(part, 'anyOf') || this.spec.orNull(part, 'oneOf'),
-    );
-    if (nullable) types.add('null');
-    return types.size ? types : types.add('nothing');
+    return new Set(declared.length ? declared.reduce(commonTypes) : this.#inferTypes(values));
   }
 
   #inferTypes(values: Json[] | undefined): string[] {
@@ -254,7 +257,8 @@ export class Spec {
 
   schema(raws: (Raw | undefined)[], role: Role, text: boolean): Schema {
     const parts = this.expand(raws);
-    const id = `${role} ${text ? 'text' : 'json'} ${parts.map((part) => this.#id(part)).sort()}`;
+    const ids = [...parts].map(([part, isOrNull]) => `${this.#id(part)}${isOrNull ? '?' : ''}`);
+    const id = `${role} ${text ? 'text' : 'json'} ${ids.sort()}`;
     const schema = this.#schemas.get(id) ?? new Schema(id, this, parts, role, text);
     this.#schemas.set(id, schema);
     return schema;
@@ -271,25 +275,31 @@ export class Spec {
   }
 
   /** All schemas that apply through $ref, allOf and "or null". */
-  expand(raws: unknown[]): Raw[] {
-    const found = new Set<Raw>();
-    const visit = (written: unknown): void => {
+  expand(raws: unknown[]): Map<Raw, boolean> {
+    const found = new Map<Raw, boolean>();
+    const visit = (written: unknown, isOrNull: boolean): void => {
       const raw = written === false ? NOTHING : written;
-      if (!isObject(raw) || found.has(raw)) return;
-      found.add(raw);
+      if (!isObject(raw) || found.get(raw) === false || found.get(raw) === isOrNull) return;
+      found.set(raw, isOrNull);
       const unsupported = ['$dynamicRef', '$recursiveRef'].find((keyword) => raw[keyword]);
       if (unsupported) throw new SpecError(`${this.file}: ${unsupported} is not supported`);
-      if (typeof raw.$ref === 'string') visit(this.#follow(raw.$ref));
+      if (typeof raw.$ref === 'string') visit(this.#follow(raw.$ref), isOrNull);
       if (typeof raw.$ref === 'string' && this.#refStandsAlone) return;
-      for (const included of [...(raw.allOf ?? []), this.orNull(raw, 'anyOf'), this.orNull(raw, 'oneOf')])
-        visit(included);
+      for (const branch of raw.allOf ?? []) visit(branch, isOrNull || raw.nullable === true);
+      for (const keyword of ['anyOf', 'oneOf']) visit(this.orNull(raw, keyword), true);
     };
-    raws.forEach(visit);
-    const says = [...found].filter(
-      (raw) => typeof raw.$ref !== 'string' || (!this.#refStandsAlone && Object.keys(raw).length > 1),
-    );
-    if (found.size && !says.length) throw new SpecError(`${this.file}: a $ref only leads back to itself`);
-    return says;
+    for (const raw of raws) visit(raw, false);
+    const isEmpty = !found.size;
+    for (const raw of [...found.keys()]) {
+      if (typeof raw.$ref === 'string' && (this.#refStandsAlone || Object.keys(raw).length === 1)) found.delete(raw);
+    }
+    if (!isEmpty && !found.size) throw new SpecError(`${this.file}: a $ref only leads back to itself`);
+    return found;
+  }
+
+  allowsNull(raw: Raw): boolean | undefined {
+    if (raw.nullable === true || this.orNull(raw, 'anyOf') || this.orNull(raw, 'oneOf')) return true;
+    return raw.type === undefined ? undefined : [raw.type].flat().includes('null');
   }
 
   orNull(raw: Raw, keyword: string): Raw | undefined {
