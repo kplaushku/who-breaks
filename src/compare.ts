@@ -244,7 +244,7 @@ const typeNames = ({ types }: Schema): string =>
 const NOTES = /^(description|title|summary|examples?|deprecated|externalDocs|xml|\$comment|x-.*)$/;
 const MAPS = /^(properties|patternProperties|dependentSchemas|dependentRequired|dependencies|mapping|\$defs)$/;
 
-function isSame(
+export function isSame(
   a: unknown,
   b: unknown,
   specs: [Spec, Spec],
