@@ -4,35 +4,88 @@ import { field } from './usage.ts';
 
 type Note = (path: string) => void;
 
-const RAW_BODY = new Set<string | symbol>(['text', 'arrayBuffer', 'blob', 'bytes', 'formData', 'body']);
+const RAW_BODY = new Set<string | symbol>(['arrayBuffer', 'blob', 'bytes', 'formData']);
 
 /** Proxies the response and reports every path that is read. */
 export function watchResponse(response: Response, media: Map<string, Schema> | undefined, note: Note): Response {
+  const watchBody = (value: unknown): unknown => {
+    note('body');
+    return watch(value, schemaFor(media, response.headers), 'body', note);
+  };
+  const noteAll = () => note('body.**');
+  let isOurs = false;
+  const read = (method: 'json' | 'text') => {
+    isOurs = true;
+    try {
+      return response[method]();
+    } finally {
+      isOurs = false;
+    }
+  };
   return new Proxy(response, {
     get(target, key) {
       if (key === 'clone') return () => watchResponse(target.clone(), media, note);
       if (key === 'headers' && target.headers) return watchHeaders(target.headers, note);
-      if (key === 'json') {
+      if (key === 'json') return async () => watchBody(await read('json'));
+      if (key === 'text') {
         return async () => {
-          const value = await target.json();
-          note('body');
-          return watch(value, schemaFor(media, target.headers), 'body', note);
+          const isPackage = isCalledFromPackage();
+          const text = await read('text');
+          if (isPackage) expectParse(text, { watchBody, noteAll });
+          else noteAll();
+          return text;
         };
       }
       // methods need the real object, Response uses private fields
       const value = Reflect.get(target, key, target);
-      const noteBody = () => RAW_BODY.has(key) && value && note('body.**');
-      if (typeof value !== 'function') {
-        noteBody();
-        return value;
-      }
+      if (key === 'body' && value) noteStream(value, () => isOurs || noteAll());
+      if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
-        noteBody();
+        if (RAW_BODY.has(key)) noteAll();
         return value.apply(target, args);
       };
     },
   });
 }
+
+function noteStream(stream: ReadableStream, noteAll: () => void): void {
+  if (typeof stream.getReader !== 'function') noteAll();
+  if (typeof stream.getReader !== 'function') return;
+  for (const name of ['getReader', 'pipeTo', 'pipeThrough', 'tee', 'values', Symbol.asyncIterator] as const) {
+    const method = stream[name] as (...args: unknown[]) => unknown;
+    const noting = (...args: unknown[]) => {
+      noteAll();
+      return method.apply(stream, args);
+    };
+    Object.defineProperty(stream, name, { value: noting, configurable: true });
+  }
+}
+
+interface Taker {
+  watchBody: (value: unknown) => unknown;
+  noteAll: () => void;
+}
+
+const expected = new Map<string, Taker[]>();
+const { setImmediate } = globalThis;
+
+/** ky, ofetch, openapi-fetch and axios read text and call JSON.parse. This links the two. */
+function expectParse(text: string, taker: Taker): void {
+  expected.set(text, [...(expected.get(text) ?? []), taker]);
+  setImmediate(() => {
+    if (expected.get(text)?.includes(taker)) giveUp(text);
+  });
+}
+
+function giveUp(text: string): void {
+  for (const { noteAll } of expected.get(text) ?? []) noteAll();
+  expected.delete(text);
+}
+
+const isCalledFromPackage = (): boolean => {
+  const [, , , caller = ''] = new Error().stack?.split('\n') ?? [];
+  return /[\\/]node_modules[\\/]/.test(caller);
+};
 
 export const schemaFor = (media: Map<string, Schema> | undefined, headers: Headers | undefined): Schema | undefined => {
   const type = headers?.get?.('content-type')?.split(';')[0]?.toLowerCase() ?? '';
@@ -62,7 +115,7 @@ export const childAt = (parent: object, schema: Schema | undefined, path: string
   return { path: field(path, key), schema: declared };
 };
 
-const watched = new WeakMap<object, { target: object; readAll: () => void }>();
+const watched = new WeakMap<object, { target: object; note: Note; readAll: () => void }>();
 
 const isPlain = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null) return false;
@@ -73,6 +126,7 @@ const isPlain = (value: unknown): value is Record<string, unknown> => {
 /** Recursive proxy that notes every property access, missing fields included. */
 function watch(value: unknown, schema: Schema | undefined, path: string, note: Note): unknown {
   if (typeof value !== 'object' || value === null) return value;
+  if (watched.get(value)?.note === note) return value;
   const readAll = () => note(`${path}.**`);
   if (!isPlain(value)) {
     readAll();
@@ -115,22 +169,31 @@ function watch(value: unknown, schema: Schema | undefined, path: string, note: N
       return Reflect.set(object, key, written, receiver);
     },
   });
-  watched.set(proxy, { target, readAll });
+  watched.set(proxy, { target, note, readAll });
   return proxy;
 }
 
 let isReplaced = false;
 
-export function letStructuredCloneAcceptWatchedValues(): void {
+/** Patches structuredClone and JSON.parse to accept watched values. */
+export function replaceGlobals(): void {
   if (isReplaced) return;
   isReplaced = true;
-  const native = globalThis.structuredClone;
+  const { structuredClone } = globalThis;
+  const { parse } = JSON;
   globalThis.structuredClone = (value, options) => {
     try {
-      return native(value, options);
+      return structuredClone(value, options);
     } catch {
-      return native(unwatch(value) as typeof value, options);
+      return structuredClone(unwatch(value) as typeof value, options);
     }
+  };
+  JSON.parse = (text, reviver) => {
+    const [taker, ...others] = expected.get(text) ?? [];
+    if (!taker) return parse(text, reviver);
+    if (reviver || others.length || !isCalledFromPackage()) giveUp(text);
+    if (!expected.delete(text)) return parse(text, reviver);
+    return taker.watchBody(parse(text));
   };
 }
 

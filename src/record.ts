@@ -2,7 +2,7 @@ import { relative, resolve } from 'node:path';
 import { type Schema, sameValue } from './schema.ts';
 import { type Operation, responseKey, Spec } from './spec.ts';
 import { addToFile, field, mergeCalls, mergeUsage, type OperationUsage, type Usage, union } from './usage.ts';
-import { childAt, letStructuredCloneAcceptWatchedValues, schemaFor, watchResponse } from './watch.ts';
+import { childAt, replaceGlobals, schemaFor, watchResponse } from './watch.ts';
 
 type Fetch = typeof globalThis.fetch;
 
@@ -28,7 +28,7 @@ export function recordUsage(fetch: Fetch, options: RecordOptions): Fetch {
   const testName = () => options.test?.() ?? currentTest();
   const written = new Set<string>();
   let usage: Usage = { consumer, operations: {} };
-  letStructuredCloneAcceptWatchedValues();
+  replaceGlobals();
 
   const addRead = (operation: Operation, status: string, path: string): void => {
     const test = testName();
