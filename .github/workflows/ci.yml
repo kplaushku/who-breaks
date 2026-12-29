@@ -55,6 +55,7 @@ jobs:
         with: { node-version: 26, cache: npm }
       - run: npm ci
       - run: npm run example
+      - run: ./dist/cli.js --version
       - name: The committed usage files are what the tests write
         run: git diff --exit-code example/usage
 
