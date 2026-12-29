@@ -1,0 +1,38 @@
+{
+  "name": "who-breaks",
+  "version": "0.1.0",
+  "description": "Tells you which of your API's consumers an OpenAPI change breaks, from what their own tests read and send.",
+  "keywords": [
+    "openapi",
+    "contract-testing",
+    "breaking-changes",
+    "consumer-driven-contracts"
+  ],
+  "license": "MIT",
+  "author": "Kristijan Plaushku",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kplaushku/who-breaks.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "who-breaks": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "check": "tsc && biome ci .",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}
