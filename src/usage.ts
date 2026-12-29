@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Json } from './spec.ts';
+import { type Json, operationKey } from './spec.ts';
 
 /** Path to the name of a test that saw it. */
 export type Facts = Record<string, string>;
@@ -92,6 +92,11 @@ export function mergeUsage(a: Usage, b: Usage): Usage {
   }
   return { consumer: a.consumer, operations };
 }
+
+export const callsTo = (key: string, { operations }: Usage): OperationUsage | undefined => {
+  const calls = Object.entries(operations).filter(([name]) => operationKey(name) === key);
+  return calls.length ? calls.map(([, call]) => call).reduce(mergeCalls) : undefined;
+};
 
 const withoutImplied = (reads: Facts): Facts => {
   const inner = new Set(Object.keys(reads).flatMap(ancestorsOf));
