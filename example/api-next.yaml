@@ -1,0 +1,85 @@
+openapi: 3.1.0
+info: { title: Tickets, version: 2.0.0 }
+paths:
+  /events:
+    get:
+      summary: Lists events
+      parameters:
+        - { in: query, name: city, schema: { type: string } }
+      responses:
+        "200":
+          description: Events, soonest first
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Event" } } } }
+  /events/{eventId}/bookings:
+    post:
+      summary: Books seats
+      parameters:
+        - { in: path, name: eventId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, seats, language]
+              properties:
+                email: { type: string }
+                seats: { type: integer, minimum: 1, maximum: 8 }
+                payment: { type: string, enum: [card] }
+                language: { type: string, enum: [it, en] }
+      responses:
+        "201":
+          {
+            description: The booking,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Booking" } } },
+          }
+  /bookings/{code}:
+    parameters:
+      - { in: path, name: code, required: true, schema: { type: string } }
+    get:
+      summary: One booking
+      responses:
+        "200":
+          {
+            description: The booking,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Booking" } } },
+          }
+        "404": { description: No such booking }
+components:
+  schemas:
+    Event:
+      type: object
+      required: [id, title, startsAt, price, status, venue]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        startsAt: { type: string, format: date-time }
+        price: { type: string, pattern: '^\d+\.\d{2}$' }
+        status: { type: string, enum: [onSale, soldOut, cancelled] }
+        venue:
+          type: object
+          required: [name, city]
+          properties:
+            name: { type: string }
+            city: { type: string }
+    Booking:
+      type: object
+      required: [code, status, holder, seats]
+      properties:
+        code: { type: string }
+        status: { type: string, enum: [valid, used, refunded] }
+        holder:
+          type: object
+          required: [name, email]
+          properties:
+            name: { type: string }
+            email: { type: string }
+        seats:
+          type: array
+          items:
+            type: object
+            required: [row, number]
+            properties:
+              gate: { type: string }
+              row: { type: [string, "null"], description: Null for standing room }
+              number: { type: integer }

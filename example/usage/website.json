@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "consumer": "website",
+  "operations": {
+    "GET /events": {
+      "test": "listing > leaves out what is cancelled",
+      "sends": {
+        "query.city": "listing > leaves out what is cancelled"
+      },
+      "responses": {
+        "200": {
+          "body[].price": "listing > shows the price",
+          "body[].status": "listing > leaves out what is cancelled",
+          "body[].title": "listing > shows the price",
+          "body[].venue.name": "listing > shows the price",
+          "status": "listing > leaves out what is cancelled"
+        }
+      }
+    },
+    "POST /events/{eventId}/bookings": {
+      "test": "booking gives the code",
+      "sends": {
+        "body": "booking gives the code",
+        "body.email": "booking gives the code",
+        "body.payment": "booking gives the code",
+        "body.seats": "booking gives the code"
+      },
+      "values": {
+        "body.payment": ["card"]
+      },
+      "responses": {
+        "201": {
+          "body.code": "booking gives the code",
+          "status": "booking gives the code"
+        }
+      }
+    }
+  }
+}

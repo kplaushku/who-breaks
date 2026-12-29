@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "consumer": "door-scanner",
+  "operations": {
+    "GET /bookings/{code}": {
+      "test": "a ticket scanned before is known without a network",
+      "responses": {
+        "200": {
+          "body.*": "a ticket scanned before is known without a network",
+          "body.holder.name": "a ticket scanned before is known without a network",
+          "body.seats[].*": "a ticket scanned before is known without a network",
+          "status": "a ticket scanned before is known without a network"
+        },
+        "404": {
+          "status": "an unknown code is refused"
+        }
+      }
+    }
+  }
+}
