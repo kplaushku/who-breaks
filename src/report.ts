@@ -1,6 +1,10 @@
 import type { Finding, Report } from './check.ts';
 
-export const FORMATS: Record<string, (report: Report) => string> = { text: asText, markdown: asMarkdown, json: asJson };
+export const FORMATS = new Map([
+  ['text', asText],
+  ['markdown', asMarkdown],
+  ['json', asJson],
+]);
 
 const isNoticed = ({ hits, isPublic }: Finding): boolean => hits.length > 0 || isPublic;
 

@@ -116,6 +116,13 @@ suite('the exit code', () => {
   }
 });
 
+test('exits with 2, not 1, when something unexpected goes wrong', () => {
+  const malformed = documentFile({ openapi: '3.1.0', paths: { '/x': { get: { parameters: [{ in: 'header' }] } } } });
+  const { status, stderr } = run('check', '--old', malformed, '--new', after, '--usage', shop);
+  assert.equal(status, 2);
+  assert.match(stderr, /^who-breaks could not finish\. If both documents are valid OpenAPI, this is a bug: TypeError/);
+});
+
 test('prints help and version', () => {
   assert.match(run('--help').stdout, /who-breaks check --old <file>/);
   assert.match(run('--version').stdout, /^\d+\.\d+\.\d+\n$/);

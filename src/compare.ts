@@ -36,8 +36,8 @@ export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change
   const compare = (old: Schema, now: Schema, isRequest: boolean, paths: string[]): Iterable<Gap> =>
     gaps(old, now, { path: '', isRequest, used: [asTree(paths)], visited: new Set(), isSame });
   for (const [key, operation] of before.operations) {
-    const add = (side: string, ...gaps: Gap[]): void => {
-      for (const gap of gaps) {
+    const add = (side: string, found: Iterable<Gap>): void => {
+      for (const gap of found) {
         const path = gap.path.replace(/^path\.(\d+)/, (_, index) =>
           field('path', operation.pathParameters[index] ?? ''),
         );
@@ -46,26 +46,26 @@ export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change
     };
     const now = after.operations.get(key);
     if (!now) {
-      add('request', { path: '', kind: 'removed', detail: 'operation removed' });
+      add('request', [{ path: '', kind: 'removed', detail: 'operation removed' }]);
       continue;
     }
     if (!operation.security.every((held) => now.security.some((needed) => suffices(held, needed)))) {
-      add('request', { path: '', kind: 'credentials', detail: 'needs other credentials' });
+      add('request', [{ path: '', kind: 'credentials', detail: 'needs other credentials' }]);
     }
     const calls = usages.flatMap((usage) => callsTo(key, usage) ?? []);
     const sent = calls.flatMap(({ sends }) => Object.keys(sends));
-    add('request', ...compare(operation.request, now.request, true, sent));
+    add('request', compare(operation.request, now.request, true, sent));
     for (const status of new Set([...operation.responses.keys(), ...now.responses.keys()])) {
       const old = operation.responses.get(responseKey(operation.responses, status) ?? '');
       const current = now.responses.get(responseKey(now.responses, status) ?? '');
       if (old && current) {
         const seen = calls.flatMap(({ responses }) => Object.entries(responses));
         const read = seen.flatMap(([code, reads]) => (covers(operation, status, code) ? Object.keys(reads) : []));
-        add(status, ...compare(old, current, false, read));
+        add(status, compare(old, current, false, read));
       } else if (old) {
-        add(status, { path: '', kind: 'removed', detail: 'response removed' });
+        add(status, [{ path: '', kind: 'removed', detail: 'response removed' }]);
       } else if (/^[23]/.test(status)) {
-        add(status, { path: '', kind: 'added', detail: 'response added' });
+        add(status, [{ path: '', kind: 'added', detail: 'response added' }]);
       }
     }
   }
