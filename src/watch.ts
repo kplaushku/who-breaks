@@ -142,7 +142,7 @@ function watch(value: unknown, schema: Schema | undefined, path: string, note: N
   const own = new Set<string | symbol>();
   const look = (key: string | symbol): void => {
     if (typeof key === 'symbol' || own.has(key)) return;
-    const isProbe = key in Object.prototype || key === 'then' || key === 'asymmetricMatch';
+    const isProbe = key in target || key === 'then' || key === 'asymmetricMatch';
     const isData = !isProbe || Object.hasOwn(target, key) || schema?.properties.has(key);
     if (key === 'toJSON') readAll();
     else if (isArray ? /^\d+$/.test(key) : isData) note(childAt(value, schema, path, key).path);

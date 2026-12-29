@@ -44,8 +44,12 @@ async function readsOf(read: (response: Response) => unknown, body: unknown = da
 type Body = any;
 
 class Order {
+  declare id: string;
   constructor(from: object) {
     Object.assign(this, from);
+  }
+  get label() {
+    return `Order ${this.id}`;
   }
 }
 
@@ -78,7 +82,7 @@ const bodyReads: [name: string, read: (body: Body) => unknown, expected: string[
     ['body.customer.*'],
   ],
   ['a class instance built from it', (body) => new Order(body.customer), ['body.customer.*']],
-  ['a prototype set on it', (body) => Object.setPrototypeOf(body, Order.prototype).id, ['body.id']],
+  ['a prototype set on it', (body) => Object.setPrototypeOf(body, Order.prototype).label, ['body.id']],
   ['JSON.stringify', (body) => JSON.stringify(body), ['body.**']],
   ['JSON.stringify of a part', (body) => JSON.stringify({ to: body.customer }), ['body.customer.**']],
   ['structuredClone', (body) => assert.deepEqual(structuredClone(body), data), ['body.**']],
