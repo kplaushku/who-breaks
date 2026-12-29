@@ -426,10 +426,11 @@ async function tryCases(random: Random, seed: number): Promise<Case[]> {
     let consumer = randomConsumer(random, 4);
     const notices = () => observe(consumer, structuredClone(value)) !== observe(consumer, structuredClone(answer));
     for (let attempt = 0; attempt < 30 && !notices(); attempt++) consumer = randomConsumer(random, 4);
-    const report = await predict(value, async (fetch) =>
-      observe(consumer, await (await fetch('http://x/things')).json()),
-    );
     const [expected, actual] = [value, answer].map((given) => observe(consumer, structuredClone(given)));
+    const report = await predict(value, async (fetch) => {
+      const recorded = observe(consumer, await (await fetch('http://x/things')).json());
+      if (recorded !== expected) throw new Error(`recording changed ${expected} to ${recorded} (seed ${seed})`);
+    });
     return {
       kind: 'response',
       isHit: actual !== expected,
