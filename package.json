@@ -31,11 +31,12 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"fs.chmodSync('dist/cli.js', 0o755)\"",
     "prepare": "npm run build",
     "check": "tsc && biome ci .",
     "test": "node --test 'test/*.test.ts'",
-    "bench": "node bench/run.ts"
+    "bench": "node bench/run.ts",
+    "example": "npm run --silent build && rm -rf example/usage && node --test 'example/**/*.test.ts'"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

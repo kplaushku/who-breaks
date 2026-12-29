@@ -1,3 +1,4 @@
+import { sameness } from './same.ts';
 import { isWithin, type Json, type Schema, sameValue } from './schema.ts';
 import { mediaFor, type Operation, responseKey, type Spec } from './spec.ts';
 import { callsTo, field, steps, type Usage } from './usage.ts';
@@ -25,14 +26,18 @@ interface Place {
   isRequest: boolean;
   used: Used[];
   visited: Set<string>;
+  isSame: (a: unknown, b: unknown) => boolean;
 }
 
 /** Changes between two documents that a consumer could notice. */
 export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change[] {
   const changes = new Map<string, Change>();
+  const isSame = sameness(before, after);
+  const compare = (old: Schema, now: Schema, isRequest: boolean, paths: string[]): Iterable<Gap> =>
+    gaps(old, now, { path: '', isRequest, used: [asTree(paths)], visited: new Set(), isSame });
   for (const [key, operation] of before.operations) {
-    const add = (side: string, ...gaps: Gap[]): void => {
-      for (const gap of gaps) {
+    const add = (side: string, found: Iterable<Gap>): void => {
+      for (const gap of found) {
         const path = gap.path.replace(/^path\.(\d+)/, (_, index) =>
           field('path', operation.pathParameters[index] ?? ''),
         );
@@ -41,26 +46,26 @@ export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change
     };
     const now = after.operations.get(key);
     if (!now) {
-      add('request', { path: '', kind: 'removed', detail: 'operation removed' });
+      add('request', [{ path: '', kind: 'removed', detail: 'operation removed' }]);
       continue;
     }
     if (!operation.security.every((held) => now.security.some((needed) => suffices(held, needed)))) {
-      add('request', { path: '', kind: 'credentials', detail: 'needs other credentials' });
+      add('request', [{ path: '', kind: 'credentials', detail: 'needs other credentials' }]);
     }
     const calls = usages.flatMap((usage) => callsTo(key, usage) ?? []);
     const sent = calls.flatMap(({ sends }) => Object.keys(sends));
-    add('request', ...compare(operation.request, now.request, true, sent));
+    add('request', compare(operation.request, now.request, true, sent));
     for (const status of new Set([...operation.responses.keys(), ...now.responses.keys()])) {
       const old = operation.responses.get(responseKey(operation.responses, status) ?? '');
       const current = now.responses.get(responseKey(now.responses, status) ?? '');
       if (old && current) {
         const seen = calls.flatMap(({ responses }) => Object.entries(responses));
         const read = seen.flatMap(([code, reads]) => (covers(operation, status, code) ? Object.keys(reads) : []));
-        add(status, ...compare(old, current, false, read));
+        add(status, compare(old, current, false, read));
       } else if (old) {
-        add(status, { path: '', kind: 'removed', detail: 'response removed' });
+        add(status, [{ path: '', kind: 'removed', detail: 'response removed' }]);
       } else if (/^[23]/.test(status)) {
-        add(status, { path: '', kind: 'added', detail: 'response added' });
+        add(status, [{ path: '', kind: 'added', detail: 'response added' }]);
       }
     }
   }
@@ -75,18 +80,18 @@ const suffices = (held: Map<string, string[]>, needed: Map<string, string[]>): b
     ([credential, scopes]) => scopes.every((scope) => held.get(credential)?.includes(scope)) && held.has(credential),
   );
 
-function compare(old: Schema, now: Schema, isRequest: boolean, paths: string[]): Iterable<Gap> {
-  const used: Used = new Map();
+const asTree = (paths: string[]): Used => {
+  const root: Used = new Map();
   for (const path of paths) {
-    let at = used;
+    let at = root;
     for (const step of steps(path)) {
       const next: Used = at.get(step) ?? new Map();
       at.set(step, next);
       at = next;
     }
   }
-  return gaps(old, now, { path: '', isRequest, used: [used], visited: new Set() });
-}
+  return root;
+};
 
 /** A gap is anything one side may send and the other does not expect. */
 function* gaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
@@ -132,7 +137,7 @@ function* gaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
   }
 
   for (const keyword of new Set([...old.blocks.keys(), ...now.blocks.keys()])) {
-    if (isSame(old.blocks.get(keyword), now.blocks.get(keyword), [old.spec, now.spec])) continue;
+    if (place.isSame(old.blocks.get(keyword), now.blocks.get(keyword))) continue;
     yield { path, kind: 'block', detail: `changed inside ${keyword}` };
   }
 
@@ -208,28 +213,3 @@ const acceptsType = ({ types, text }: Schema, type: string): boolean =>
   (text && (type === 'null' || (types.has('string') && /^(integer|number|boolean)$/.test(type))));
 
 const typeNames = ({ types }: Schema): string => (types.size > 5 ? 'anything' : [...types].sort().join(' or '));
-
-const NOTES = /^(description|title|summary|examples?|deprecated|externalDocs|xml|\$comment|x-.*)$/;
-const MAPS = /^(properties|patternProperties|dependentSchemas|dependentRequired|dependencies|mapping|\$defs)$/;
-
-export function isSame(
-  a: unknown,
-  b: unknown,
-  specs: [Spec, Spec],
-  seen = new Map<unknown, unknown[]>(),
-  isMap = false,
-): boolean {
-  const old = specs[0].deref(a, true);
-  const now = specs[1].deref(b, true);
-  if (typeof old !== 'object' || typeof now !== 'object' || old === null || now === null) return old === now;
-  if (seen.get(old)?.includes(now)) return true;
-  seen.set(old, [...(seen.get(old) ?? []), now]);
-  return [...new Set([...Object.keys(old), ...Object.keys(now)])].every((key) => {
-    if (!isMap && NOTES.test(key)) return true;
-    const [left, right] = [old, now].map((node) => {
-      const value = (node as Record<string, unknown>)[key];
-      return key === '$ref' && !isMap && typeof value === 'string' ? { $ref: value } : value;
-    });
-    return isSame(left, right, specs, seen, !isMap && MAPS.test(key));
-  });
-}

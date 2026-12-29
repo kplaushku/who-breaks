@@ -6,6 +6,8 @@ import { childAt, replaceGlobals, schemaFor, watchResponse } from './watch.ts';
 
 type Fetch = typeof globalThis.fetch;
 
+const { parse } = JSON; // the original, before replaceGlobals
+
 export interface RecordOptions {
   /** Name shown in reports. */
   consumer: string;
@@ -22,7 +24,7 @@ export interface RecordOptions {
 /** Wraps fetch and records what is sent and read. */
 export function recordUsage(fetch: Fetch, options: RecordOptions): Fetch {
   const { consumer } = options;
-  const spec = new Spec(options.spec);
+  const spec = specAt(resolve(options.spec));
   const base = options.baseUrl === undefined ? undefined : new URL(options.baseUrl);
   const file = resolve(options.out);
   const testName = () => options.test?.() ?? currentTest();
@@ -75,6 +77,13 @@ export function recordUsage(fetch: Fetch, options: RecordOptions): Fetch {
   };
 }
 
+const specs = new Map<string, Spec>();
+const specAt = (file: string): Spec => {
+  const spec = specs.get(file) ?? new Spec(file);
+  specs.set(file, spec);
+  return spec;
+};
+
 function currentTest(): string {
   const runner = process.getBuiltinModule('node:test') as { getTestContext?: () => { fullName: string } | undefined };
   return runner.getTestContext?.()?.fullName ?? relative(process.cwd(), process.argv[1] ?? '');
@@ -117,7 +126,7 @@ function describeCall(
   if (body !== undefined) {
     try {
       const schema = schemaFor(request.properties.get('body')?.media, headers);
-      parts.push(contents(JSON.parse(body), schema, 'body', test));
+      parts.push(contents(parse(body), schema, 'body', test));
     } catch {
       parts.push(everything('body', test));
     }

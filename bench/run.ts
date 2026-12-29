@@ -17,7 +17,7 @@ import { type Any, startServer } from './server.ts';
 
 const { values } = parseArgs({
   options: {
-    count: { type: 'string', default: '600' },
+    count: { type: 'string' },
     seed: { type: 'string', default: '1' },
     list: { type: 'boolean' },
     oasdiff: { type: 'boolean' },
@@ -67,7 +67,8 @@ interface Outcome {
 
 const possible = mutationsOf(api);
 const outcomes: Outcome[] = [];
-for (const { title, document } of shuffled(possible, Number(values.seed)).slice(0, Number(values.count))) {
+const chosen = shuffled(possible, Number(values.seed)).slice(0, Number(values.count ?? possible.length));
+for (const { title, document } of chosen) {
   const file = join(folder, 'changed.json');
   writeFileSync(file, JSON.stringify(plain(document)));
   const report = check(before, new Spec(file), usages, []);
@@ -100,7 +101,7 @@ const pairs = outcomes.flatMap(({ broken, named }) =>
 const cell = (isNamed: boolean, isBroken: boolean) =>
   String(pairs.filter(([named, broken]) => named === isNamed && broken === isBroken).length).padStart(13);
 console.log(`
-${outcomes.length} of ${possible.length} possible changes to an API with ${before.operations.size} operations, each with ${NAMES.length} consumers, seed ${values.seed}
+${outcomes.length} of ${possible.length} possible changes to an API with ${before.operations.size} operations, each with ${NAMES.length} consumers
 
                                      behaves      behaves
                                  differently     the same

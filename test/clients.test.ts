@@ -69,6 +69,16 @@ test("the consumer's own code is not trusted with the text", async () => {
   assert.deepEqual(await readsOf(own), [['body.**']]);
 });
 
+test('a replaced stack trace costs precision, and nothing else', async () => {
+  const { prepareStackTrace } = Error;
+  Error.prepareStackTrace = (_, calls) => calls;
+  try {
+    assert.deepEqual(await readsOf(async (fetch) => (await client.parsed(fetch, url)).total), [['body.**']]);
+  } finally {
+    Error.prepareStackTrace = prepareStackTrace;
+  }
+});
+
 suite('the body as a stream', () => {
   test('is not read by checking that it is there', async () => {
     assert.deepEqual(await readsOf((fetch) => client.stream(fetch, url)), [[]]);

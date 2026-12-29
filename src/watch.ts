@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers'; // the global one is often mocked
 import type { Schema } from './schema.ts';
 import { mediaFor } from './spec.ts';
 import { field } from './usage.ts';
@@ -50,9 +51,9 @@ export function watchResponse(response: Response, media: Map<string, Schema> | u
 
 function noteStream(stream: ReadableStream, noteAll: () => void): void {
   if (typeof stream.getReader !== 'function') noteAll();
-  if (typeof stream.getReader !== 'function') return;
   for (const name of ['getReader', 'pipeTo', 'pipeThrough', 'tee', 'values', Symbol.asyncIterator] as const) {
     const method = stream[name] as (...args: unknown[]) => unknown;
+    if (typeof method !== 'function') continue;
     const noting = (...args: unknown[]) => {
       noteAll();
       return method.apply(stream, args);
@@ -67,7 +68,6 @@ interface Taker {
 }
 
 const expected = new Map<string, Taker[]>();
-const { setImmediate } = globalThis;
 
 /** ky, ofetch, openapi-fetch and axios read text and call JSON.parse. This links the two. */
 function expectParse(text: string, taker: Taker): void {
@@ -83,7 +83,8 @@ function giveUp(text: string): void {
 }
 
 const isCalledFromPackage = (): boolean => {
-  const [, , , caller = ''] = new Error().stack?.split('\n') ?? [];
+  // as text, Error.prepareStackTrace can be replaced
+  const [, , , caller = ''] = String(new Error().stack).split('\n');
   return /[\\/]node_modules[\\/]/.test(caller);
 };
 
@@ -142,7 +143,7 @@ function watch(value: unknown, schema: Schema | undefined, path: string, note: N
   const own = new Set<string | symbol>();
   const look = (key: string | symbol): void => {
     if (typeof key === 'symbol' || own.has(key)) return;
-    const isProbe = key in Object.prototype || key === 'then' || key === 'asymmetricMatch';
+    const isProbe = key in target || key === 'then' || key === 'asymmetricMatch';
     const isData = !isProbe || Object.hasOwn(target, key) || schema?.properties.has(key);
     if (key === 'toJSON') readAll();
     else if (isArray ? /^\d+$/.test(key) : isData) note(childAt(value, schema, path, key).path);

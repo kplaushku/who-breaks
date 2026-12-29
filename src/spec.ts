@@ -191,7 +191,9 @@ export class Spec {
     if (known) return known;
     let root: Raw;
     try {
-      root = parse(readFileSync(file, 'utf8'));
+      const text = readFileSync(file, 'utf8');
+      // the YAML parser is slow on large JSON files
+      root = file.endsWith('.json') ? JSON.parse(text) : parse(text);
     } catch (error) {
       throw new SpecError(`Cannot read ${file}: ${(error as Error).message}`);
     }
