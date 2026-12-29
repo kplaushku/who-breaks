@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { type Json, operationKey } from './spec.ts';
+import type { Json } from './schema.ts';
+import { operationKey } from './spec.ts';
 
 /** Path to the name of a test that saw it. */
 export type Facts = Record<string, string>;
@@ -25,6 +26,8 @@ export interface Usage {
 export class UsageError extends Error {}
 
 const FORMAT = 1;
+
+// body.items[].price, body.rates{}, body.customer.*, body.**
 const STEP = /\[\]|\{\}|\["(?:[^"\\]|\\.)*"\]|\.\*\*?$|\.?[\w$-]+/y;
 
 export const field = (path: string, name: string): string =>
@@ -51,7 +54,7 @@ const ancestorsOf = (path: string): string[] => {
 
 const first = (a: string | undefined, b: string): string => (a === undefined || b < a ? b : a);
 
-const union = (a: Facts, b: Facts): Facts => {
+export const union = (a: Facts, b: Facts): Facts => {
   const all = { ...a };
   for (const [path, test] of Object.entries(b)) all[path] = first(all[path], test);
   return all;
@@ -59,26 +62,20 @@ const union = (a: Facts, b: Facts): Facts => {
 
 /** Order-independent and idempotent, so test processes can share a file. */
 export function mergeCalls(a: OperationUsage, b: OperationUsage): OperationUsage {
-  const merged: OperationUsage = {
-    test: first(a.test, b.test),
-    sends: union(a.sends, b.sends),
-    omits: union(a.omits, b.omits),
-    values: {},
-    responses: { ...a.responses },
-  };
-  for (const [status, reads] of Object.entries(b.responses)) {
-    merged.responses[status] = union(merged.responses[status] ?? {}, reads);
-  }
-  for (const path of Object.keys(merged.sends)) {
-    const senders = [a, b].filter((side) => path in side.sends);
-    const values = senders.map((side) => side.values[path]);
-    if (values.every((list) => list !== undefined)) merged.values[path] = distinct(values.flat());
+  const sends = union(a.sends, b.sends);
+  const omits = union(a.omits, b.omits);
+  const values: Record<string, Json[]> = {};
+  const responses = { ...a.responses };
+  for (const [status, reads] of Object.entries(b.responses)) responses[status] = union(responses[status] ?? {}, reads);
+  for (const path of Object.keys(sends)) {
+    const lists = [a, b].filter((side) => path in side.sends).map((side) => side.values[path]);
+    if (lists.every((list) => list !== undefined)) values[path] = distinct(lists.flat());
     const [other] = [a, b].filter((side) => !(path in side.sends));
     const owner = parentOf(path);
-    const test = owner in merged.sends && owner !== path ? other?.sends[owner] : other?.test;
-    if (test !== undefined && !/(\[\]|\{\}|\*)$/.test(path)) merged.omits[path] = first(merged.omits[path], test);
+    const test = owner in sends && owner !== path ? other?.sends[owner] : other?.test;
+    if (test !== undefined && !/(\[\]|\{\}|\*)$/.test(path)) omits[path] = first(omits[path], test);
   }
-  return merged;
+  return { test: first(a.test, b.test), sends, omits, values, responses };
 }
 
 const distinct = (values: Json[]): Json[] =>
@@ -101,8 +98,7 @@ export const callsTo = (key: string, { operations }: Usage): OperationUsage | un
 const withoutImplied = (reads: Facts): Facts => {
   const inner = new Set(Object.keys(reads).flatMap(ancestorsOf));
   const isImplied = (path: string): boolean => {
-    if (inner.has(path)) return true;
-    if (!path.endsWith('*') && `${parentOf(path)}.*` in reads) return true;
+    if (inner.has(path) || (!path.endsWith('*') && `${parentOf(path)}.*` in reads)) return true;
     return ancestorsOf(path).some((ancestor) => `${ancestor}.**` in reads && `${ancestor}.**` !== path);
   };
   return Object.fromEntries(Object.entries(reads).filter(([path]) => !isImplied(path)));
@@ -112,47 +108,48 @@ const sorted = <T>(record: Record<string, T>): Record<string, T> =>
   Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 export function formatUsage({ consumer, operations }: Usage): string {
-  const entries = Object.entries(operations).map(([name, { test, sends, omits, values, responses }]) => {
+  const plain = Object.entries(operations).map(([name, { test, responses, ...facts }]) => {
+    const filled = Object.entries(facts).filter(([, found]) => Object.keys(found).length);
+    const inputs = filled.map(([kind, found]) => [kind, sorted<unknown>(found)]);
     const statuses = Object.entries(responses).map(([status, reads]) => [status, sorted(withoutImplied(reads))]);
-    const parts = { sends: sorted(sends), omits: sorted(omits), values: sorted(values) };
-    const filled = Object.entries(parts).filter(([, facts]) => Object.keys(facts).length);
-    return [name, { test, ...Object.fromEntries(filled), responses: Object.fromEntries(statuses) }];
+    return [name, { test, ...Object.fromEntries(inputs), responses: Object.fromEntries(statuses) }];
   });
-  return `${JSON.stringify({ format: FORMAT, consumer, operations: sorted(Object.fromEntries(entries)) }, null, 2)}\n`;
+  return `${JSON.stringify({ format: FORMAT, consumer, operations: sorted(Object.fromEntries(plain)) }, null, 2)}\n`;
 }
 
-export function readUsage(file: string): Usage {
-  const check = (condition: unknown, problem: string): void => {
-    if (!condition) throw new UsageError(`${file}: ${problem}`);
-  };
-  const isRecord = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value);
-  const checkPaths = (value: unknown, where: string, isValid: (entry: unknown) => boolean): void => {
-    check(isRecord(value), `${where} should be an object`);
-    for (const [path, entry] of Object.entries(value as object)) {
-      check(isValid(entry), `${where}, "${path}" has an unexpected value`);
-      steps(path);
-    }
-  };
-  const isText = (value: unknown) => typeof value === 'string';
+const isText = (value: unknown): boolean => typeof value === 'string';
+const isRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-  let usage: Usage & { format: unknown };
+export function readUsage(file: string): Usage {
+  const refuse = (problem: string): never => {
+    throw new UsageError(`${file}: ${problem}`);
+  };
+  // biome-ignore lint/suspicious/noExplicitAny: checked below
+  let found: any;
   try {
-    usage = JSON.parse(readFileSync(file, 'utf8'));
+    found = JSON.parse(readFileSync(file, 'utf8'));
   } catch (error) {
     throw new UsageError(`Cannot read ${file}: ${(error as Error).message}`);
   }
-  check(usage?.format === FORMAT, `not a usage file in format ${FORMAT}; record it again with this version`);
-  check(isText(usage.consumer) && isRecord(usage.operations), 'needs "consumer" and "operations"');
-  const operations = Object.entries(usage.operations).map(([name, calls]): [string, OperationUsage] => {
-    check(isRecord(calls) && isText(calls.test) && isRecord(calls.responses), `${name} needs "test" and "responses"`);
-    const { test, sends = {}, omits = {}, values = {}, responses } = calls;
-    checkPaths(sends, `${name}, "sends"`, isText);
-    checkPaths(omits, `${name}, "omits"`, isText);
-    checkPaths(values, `${name}, "values"`, Array.isArray);
-    for (const [status, reads] of Object.entries(responses)) checkPaths(reads, `${name}, response ${status}`, isText);
-    return [name, { test, sends, omits, values, responses }];
-  });
-  return { consumer: usage.consumer, operations: Object.fromEntries(operations) };
+  if (found?.format !== FORMAT) refuse(`not a usage file in format ${FORMAT}; record it again with this version`);
+  if (!isText(found.consumer) || !isRecord(found.operations)) refuse('needs "consumer" and "operations"');
+  // biome-ignore lint/suspicious/noExplicitAny: see above
+  const paths = (value: any, where: string, isValid = isText) => {
+    if (!isRecord(value)) refuse(`${where} should be an object`);
+    for (const [path, entry] of Object.entries(value)) {
+      if (!isValid(entry)) refuse(`${where}, "${path}" has an unexpected value`);
+      steps(path);
+    }
+    return value;
+  };
+  for (const [name, calls] of Object.entries<OperationUsage>(found.operations)) {
+    if (!isText(calls?.test) || !isRecord(calls.responses)) refuse(`${name} needs "test" and "responses"`);
+    calls.sends = paths(calls.sends ?? {}, `${name}, "sends"`);
+    calls.omits = paths(calls.omits ?? {}, `${name}, "omits"`);
+    calls.values = paths(calls.values ?? {}, `${name}, "values"`, Array.isArray);
+    for (const [status, reads] of Object.entries(calls.responses)) paths(reads, `${name}, response ${status}`);
+  }
+  return { consumer: found.consumer, operations: found.operations };
 }
 
 /** Merges into the file under a lock, test runners use several processes. */
@@ -161,14 +158,13 @@ export function addToFile(file: string, usage: Usage): void {
   const lock = `${file}.lock`;
   takeLock(lock);
   try {
-    const before = readIfPresent(file);
-    const known = before === undefined ? undefined : readUsage(file);
-    if (known && known.consumer !== usage.consumer) {
+    const known = existsSync(file) ? readUsage(file) : usage;
+    if (known.consumer !== usage.consumer) {
       throw new UsageError(`${file} belongs to ${known.consumer}: give ${usage.consumer} a file of its own`);
     }
-    const after = formatUsage(known ? mergeUsage(known, usage) : usage);
-    if (after === before) return;
-    writeFileSync(`${file}.new`, after);
+    const text = formatUsage(mergeUsage(known, usage));
+    if (existsSync(file) && readFileSync(file, 'utf8') === text) return;
+    writeFileSync(`${file}.new`, text);
     renameSync(`${file}.new`, file);
   } finally {
     rmdirSync(lock);
@@ -188,12 +184,3 @@ function takeLock(lock: string): void {
   }
   throw new UsageError(`${lock} has been there for 10 seconds: delete it if no other test is running`);
 }
-
-const readIfPresent = (file: string): string | undefined => {
-  try {
-    return readFileSync(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-};

@@ -193,6 +193,17 @@ const rows: Record<string, Row> = {
     response: 'body.a changed type from string to nothing',
     request: 'body.a changed type from string to nothing',
   },
+  'a branch of an allOf that now forbids what another one lists': {
+    before: { allOf: [object({ a: text }), object({ b: text })] },
+    after: { allOf: [object({ a: text }), object({ b: text }, [], { additionalProperties: false })] },
+    response: 'body.a forbidden by another branch of allOf',
+    request: 'body.a forbidden by another branch of allOf, body{} no longer accepted',
+  },
+  'a branch of an allOf that describes every other field': {
+    before: { allOf: [object({ a: text }), object({}, [], { additionalProperties: text })] },
+    after: { allOf: [object({ a: text }), object({}, [], { additionalProperties: { ...text, maxLength: 5 } })] },
+    request: 'body.a changed maxLength from nothing to 5, body{} changed maxLength from nothing to 5',
+  },
   'a field below something that is not declared as an object': {
     before: { ...text, properties: { a: text } },
     after: { ...text, properties: {} },
@@ -215,7 +226,12 @@ const rows: Record<string, Row> = {
 suite('one change to a schema', () => {
   for (const [name, { before, after, response, request }] of Object.entries(rows)) {
     test(name, () => {
-      const expected = [request && `request ${request}`, response && `200 ${response}`].filter(Boolean);
+      const lines = (side: string, all = '') =>
+        all
+          .split(/, (?=body)/)
+          .filter(Boolean)
+          .map((line) => `${side} ${line}`);
+      const expected = [...lines('request', request), ...lines('200', response)];
       assert.deepEqual(changes(withSchema(before), withSchema(after)), expected);
     });
   }

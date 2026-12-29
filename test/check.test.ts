@@ -117,10 +117,17 @@ suite('an input that becomes required', () => {
       'body.lines[].sku: leaves it out (sends body.lines[])',
     ]);
   });
+  test('is listed for whoever already sends it although it was not documented', () => {
+    const gift = edited((operation) => {
+      request(operation).properties.gift = text;
+      request(operation).required.push('gift');
+    });
+    assert.deepEqual(noticed(gift, sending('body', 'body.gift')), ['body.gift: sends it (sends body.gift)']);
+  });
   test('is noticed by every caller when it is a query parameter', () => {
     const shop = edited((operation) => operation.parameters.push(query('shop', text, true)));
     assert.deepEqual(noticed(shop, {}), ['query.shop: leaves it out (calls)']);
-    assert.deepEqual(noticed(shop, sending('query.shop')), []);
+    assert.deepEqual(run(shop, [usage(sending('query.shop'))]).breaking[0]?.hits, []);
   });
 });
 
@@ -188,19 +195,33 @@ test('a consumer whose copy names the path parameter differently is still found'
   assert.equal(breaking[0]?.hits.length, 1);
 });
 
+test('a consumer whose calls are all unknown is refused, because it would never be hit', () => {
+  assert.throws(() => run(before, [usage({}, 'shop', 'GET /carts')]), /nothing that shop calls is in .*openapi\.yaml/);
+});
+
+test('another kind of success is listed for every caller', () => {
+  const after = edited((operation) => {
+    operation.responses[202] = {};
+    operation.responses[429] = {};
+  });
+  assert.deepEqual(noticed(after, reading('status')), [': calls it (calls)']);
+});
+
 test('what cannot be checked is said', () => {
+  const shop = {
+    consumer: 'shop',
+    operations: { ...usage({}).operations, ...usage({}, 'shop', 'GET /carts').operations },
+  };
   const after = edited((operation, document) => {
     operation.callbacks = { paid: { '{$request.body#/url}': { post: {} } } };
     document.webhooks = { shipped: { post: {} } };
   });
   assert.deepEqual(
-    run(after, [usage({}, 'shop', 'GET /carts')]).notes.map((note) =>
-      note.replace(/which .* does/, 'which <old> does'),
-    ),
+    run(after, [shop]).notes.map((note) => note.replace(/which .* does/, 'which <old> does')),
     [
+      'webhooks changed, and are not compared',
+      'the callbacks of PUT /orders/{id} changed, and are not compared',
       'shop calls GET /carts, which <old> does not describe',
-      'webhooks changed: what an API calls is not compared',
-      'the callbacks of PUT /orders/{id} changed: what an API calls is not compared',
     ],
   );
 });

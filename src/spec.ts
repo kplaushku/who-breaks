@@ -1,11 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
-
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-// biome-ignore lint/suspicious/noExplicitAny: a piece of the document as written, before anything has checked it
-export type Raw = Record<string | symbol, any>;
-type Role = 'request' | 'response';
+import { type Json, MEDIA, type Raw, type Role, Schema, STYLE } from './schema.ts';
 
 export class SpecError extends Error {}
 
@@ -20,191 +16,8 @@ export interface Operation {
 }
 
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
-const ALL_TYPES = ['array', 'boolean', 'null', 'number', 'object', 'string'];
-
-const MEDIA = Symbol('media types');
-const STYLE = Symbol('parameter style');
-
-const UPPER_LIMITS = ['maximum', 'exclusiveMaximum', 'maxLength', 'maxItems', 'maxProperties'];
-const LOWER_LIMITS = ['minimum', 'exclusiveMinimum', 'minLength', 'minItems', 'minProperties'];
-const EXACT_LIMITS = ['pattern', 'format', 'multipleOf', 'uniqueItems', 'contentEncoding', 'contentMediaType', STYLE];
-
-const BLOCKS = [
-  ...['oneOf', 'anyOf', 'not', 'if', 'then', 'else', 'discriminator', 'content'],
-  ...[
-    'dependentSchemas',
-    'dependentRequired',
-    'dependencies',
-    'patternProperties',
-    'propertyNames',
-    'unevaluatedProperties',
-  ],
-  ...['prefixItems', 'contains', 'minContains', 'maxContains', 'unevaluatedItems', 'contentSchema'],
-];
 
 const NOTHING: Raw = { enum: [] };
-
-const isObject = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value);
-
-export const sameValue = (a: Json, b: Json, text = false): boolean =>
-  text ? String(a) === String(b) : JSON.stringify(a) === JSON.stringify(b);
-
-export const isWithin = (keyword: string, value: Json | undefined, limit: Json): boolean => {
-  if (value === undefined) return false;
-  if (UPPER_LIMITS.includes(keyword)) return (value as number) <= (limit as number);
-  if (LOWER_LIMITS.includes(keyword)) return (value as number) >= (limit as number);
-  return sameValue(value, limit);
-};
-
-export class Schema {
-  readonly id: string;
-  readonly spec: Spec;
-  readonly text: boolean;
-  readonly types: Set<string>;
-  readonly values: Json[] | undefined;
-  readonly default: Json | undefined;
-  readonly limits = new Map<string, Json>();
-  readonly required: Set<string>;
-  readonly blocks: [keyword: string, value: Json][] = [];
-  readonly #parts: Raw[];
-  readonly #role: Role;
-  readonly #fields = new Map<string, Raw[]>();
-  #properties: Map<string, Schema> | undefined;
-
-  constructor(id: string, spec: Spec, parts: Raw[], role: Role, text: boolean) {
-    this.id = id;
-    this.spec = spec;
-    this.text = text;
-    this.#parts = parts;
-    this.#role = role;
-    const values = this.#readValues();
-    this.types = this.#readTypes(values);
-    this.values = values?.filter((value) => value !== null);
-    this.default = parts.find((part) => part.default !== undefined)?.default;
-    this.required = new Set(this.#all('required').flat());
-    this.#readFields();
-    for (const part of parts) {
-      this.#readLimits(part);
-      for (const keyword of BLOCKS) {
-        const value = part[keyword];
-        if ((value ?? null) === null || (keyword.endsWith('Of') && spec.orNull(part, keyword))) continue;
-        this.blocks.push([keyword, keyword === 'discriminator' ? spec.withSubtypes(part) : value]);
-      }
-    }
-  }
-
-  get properties(): Map<string, Schema> {
-    this.#properties ??= new Map([...this.#fields].map(([name, raws]) => [name, this.#child(raws)]));
-    return this.#properties;
-  }
-
-  get items(): Schema {
-    return this.#child(this.#all('items'));
-  }
-
-  get anything(): Schema {
-    return this.#child([]);
-  }
-
-  get additional(): Schema | false | undefined {
-    const raws = this.#all('additionalProperties');
-    if (raws.includes(false)) return false;
-    return raws.length ? this.#child(raws) : undefined;
-  }
-
-  get media(): Map<string, Schema> | undefined {
-    const content: Raw | undefined = this.#parts.find((part) => part[MEDIA])?.[MEDIA];
-    if (!content) return undefined;
-    return new Map(
-      Object.entries(content).map(([type, value]) => {
-        const name = type.toLowerCase().replace(/\s*;\s*charset="?utf-8"?/, '');
-        return [name, this.spec.schema([value?.schema], this.#role, !/json|\*/.test(name))];
-      }),
-    );
-  }
-
-  #child(raws: Raw[]): Schema {
-    return this.spec.schema(raws, this.#role, this.text);
-  }
-
-  // biome-ignore lint/suspicious/noExplicitAny: see Raw
-  #all(keyword: string): any[] {
-    return this.#parts.flatMap((part) => ((part[keyword] ?? null) === null ? [] : [part[keyword]]));
-  }
-
-  #readFields(): void {
-    // readOnly is never sent, writeOnly never received
-    const hidden = this.#role === 'request' ? 'readOnly' : 'writeOnly';
-    for (const [name, raw] of this.#all('properties').flatMap((group) => Object.entries<Raw>(group))) {
-      const raws = [...(this.#fields.get(name) ?? []), raw];
-      this.#fields.set(name, raws);
-    }
-    for (const [name, raws] of this.#fields) {
-      const isHidden = this.spec.expand(raws).some((part) => part[hidden] === true);
-      if (!isHidden && !raws.some((raw: unknown) => raw === false)) continue;
-      this.#fields.delete(name);
-      this.required.delete(name);
-    }
-    for (const name of this.required) if (!this.#fields.has(name)) this.#fields.set(name, []);
-  }
-
-  #readValues(): Json[] | undefined {
-    const constants = this.#parts.flatMap((part) => (part.const === undefined ? [] : [[part.const]]));
-    const lists: Json[][] = [...this.#all('enum'), ...constants];
-    if (!lists.length) return undefined;
-    return lists.reduce((a, b) => a.filter((value) => b.some((other) => sameValue(value, other, this.text))));
-  }
-
-  #readTypes(values: Json[] | undefined): Set<string> {
-    const declared: string[][] = this.#all('type').map((type) => [type].flat());
-    const types = new Set(declared.length ? declared.reduce(commonTypes) : this.#inferTypes(values));
-    const nullable = this.#parts.some(
-      (part) => part.nullable === true || this.spec.orNull(part, 'anyOf') || this.spec.orNull(part, 'oneOf'),
-    );
-    if (nullable) types.add('null');
-    return types.size ? types : types.add('nothing');
-  }
-
-  #inferTypes(values: Json[] | undefined): string[] {
-    const says = (keyword: string) => this.#all(keyword).length > 0;
-    if (says('properties') || says('additionalProperties') || says('required')) return ['object'];
-    if (says('items')) return ['array'];
-    if (!values) return ALL_TYPES;
-    return values.map((value) => (value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value));
-  }
-
-  #readLimits(part: Raw): void {
-    const own = { ...part };
-    // normalize the exclusive bounds of OpenAPI 3.0
-    for (const bound of ['minimum', 'maximum']) {
-      const exclusive = `exclusive${bound === 'minimum' ? 'Minimum' : 'Maximum'}`;
-      if (own[exclusive] !== true) continue;
-      own[exclusive] = own[bound];
-      delete own[bound];
-    }
-    const tighten = (keyword: string, pick: (...numbers: number[]) => number) => {
-      const saysNothing = own[keyword] === 0 && /^min[LIP]/.test(keyword);
-      if (typeof own[keyword] !== 'number' || saysNothing) return;
-      this.limits.set(keyword, pick(own[keyword], (this.limits.get(keyword) as number) ?? own[keyword]));
-    };
-    for (const keyword of UPPER_LIMITS) tighten(keyword, Math.min);
-    for (const keyword of LOWER_LIMITS) tighten(keyword, Math.max);
-    for (const keyword of EXACT_LIMITS) {
-      if (own[keyword] === undefined || own[keyword] === false) continue;
-      const name = typeof keyword === 'symbol' ? 'style' : keyword;
-      const other = this.limits.get(name);
-      const both = other === undefined || sameValue(other, own[keyword]) ? own[keyword] : [other, own[keyword]].sort();
-      this.limits.set(name, both);
-    }
-  }
-}
-
-const commonTypes = (a: string[], b: string[]): string[] =>
-  a.flatMap((type) => {
-    if (b.includes(type)) return [type];
-    const integer = (type === 'number' && b.includes('integer')) || (type === 'integer' && b.includes('number'));
-    return integer ? ['integer'] : [];
-  });
 
 export class Spec {
   readonly file: string;
@@ -213,48 +26,50 @@ export class Spec {
   readonly webhooks: Json;
   readonly #root: Raw;
   readonly #files = new Map<string, Raw>();
-  readonly #ids = new WeakMap<object, number>();
+  readonly #ids = new Map<Raw, number>();
   readonly #schemas = new Map<string, Schema>();
   readonly #basePaths: string[];
   /** OpenAPI 3.0 ignores siblings of $ref, 3.1 applies them. */
   readonly #refStandsAlone: boolean;
-  #nextId = 0;
 
   constructor(file: string) {
     this.file = file;
     this.#root = this.#read(resolve(file));
-    const version = String(this.#root.openapi ?? (this.#root.swagger ? `Swagger ${this.#root.swagger}` : 'no version'));
+    const { openapi, swagger, paths, servers, webhooks } = this.#root;
+    const version = String(openapi ?? (swagger ? `Swagger ${swagger}` : 'no version'));
     if (!/^3\.[01](\.|$)/.test(version)) {
       throw new SpecError(`${file}: only OpenAPI 3.0 and 3.1 are supported, and this document says ${version}`);
     }
     this.#refStandsAlone = version.startsWith('3.0');
-    for (const [path, raw] of Object.entries<Raw>(this.#root.paths ?? {})) {
+    this.#basePaths = [...(servers ?? []).map(basePath), ''].sort((a, b) => b.length - a.length);
+    this.webhooks = webhooks;
+    for (const [path, raw] of Object.entries<Raw>(paths ?? {})) {
       const item = this.deref(raw);
       for (const method of METHODS) {
         if (item[method]) this.operations.set(operationKey(`${method} ${path}`), this.#operation(method, path, item));
       }
     }
     if (!this.operations.size) throw new SpecError(`${file} describes no operations`);
-    this.webhooks = this.#root.webhooks;
-    const servers: Raw[] = this.#root.servers ?? [];
-    this.#basePaths = [...servers.map(basePath), ''].sort((a, b) => b.length - a.length);
   }
 
   find(method: string, pathname: string): Operation | undefined {
     const candidates = [...this.operations.values()]
-      .filter(({ name }) => name.startsWith(`${method.toUpperCase()} `))
+      .filter(({ name }) => name.startsWith(`${method} `))
       .sort((a, b) => a.pathParameters.length - b.pathParameters.length || b.path.length - a.path.length);
-    for (const base of this.#basePaths) {
-      if (!pathname.startsWith(base)) continue;
-      const match = candidates.find(({ path }) => pathPattern(path).test(pathname.slice(base.length) || '/'));
-      if (match) return match;
-    }
-    return undefined;
+    const matches = this.#basePaths
+      .filter((base) => pathname.startsWith(base))
+      .map((base) => candidates.find(({ path }) => pathPattern(path).test(pathname.slice(base.length) || '/')));
+    return matches.find((match) => match);
   }
 
   schema(raws: (Raw | undefined)[], role: Role, text: boolean): Schema {
     const parts = this.expand(raws);
-    const id = `${role} ${text ? 'text' : 'json'} ${parts.map((part) => this.#id(part)).sort()}`;
+    const idOf = (part: Raw) => {
+      if (!this.#ids.has(part)) this.#ids.set(part, this.#ids.size);
+      return this.#ids.get(part);
+    };
+    const ids = [...parts].map(([part, isOrNull]) => `${idOf(part)}${isOrNull ? '?' : ''}`);
+    const id = `${role} ${text ? 'text' : 'json'} ${ids.sort()}`;
     const schema = this.#schemas.get(id) ?? new Schema(id, this, parts, role, text);
     this.#schemas.set(id, schema);
     return schema;
@@ -262,8 +77,8 @@ export class Spec {
 
   deref<T>(node: T, isSchema = false): T {
     let target = node as Raw;
-    for (let hops = 0; isObject(target) && typeof target.$ref === 'string'; hops++) {
-      if (isSchema && !this.#refStandsAlone && Object.keys(target).length > 1) break;
+    for (let hops = 0; typeof target?.$ref === 'string'; hops++) {
+      if (isSchema && !this.#isBareRef(target)) break;
       if (hops > 100) throw new SpecError(`${this.file}: $ref ${target.$ref} only leads back to itself`);
       target = this.#follow(target.$ref);
     }
@@ -271,36 +86,37 @@ export class Spec {
   }
 
   /** All schemas that apply through $ref, allOf and "or null". */
-  expand(raws: unknown[]): Raw[] {
-    const found = new Set<Raw>();
-    const visit = (written: unknown): void => {
-      const raw = written === false ? NOTHING : written;
-      if (!isObject(raw) || found.has(raw)) return;
-      found.add(raw);
+  expand(raws: unknown[]): Map<Raw, boolean> {
+    const found = new Map<Raw, boolean>();
+    const visit = (written: unknown, isOrNull: boolean): void => {
+      const raw = (written === false ? NOTHING : written) as Raw;
+      if (!raw || typeof raw !== 'object' || found.get(raw) === false || found.get(raw) === isOrNull) return;
+      found.set(raw, isOrNull);
       const unsupported = ['$dynamicRef', '$recursiveRef'].find((keyword) => raw[keyword]);
       if (unsupported) throw new SpecError(`${this.file}: ${unsupported} is not supported`);
-      if (typeof raw.$ref === 'string') visit(this.#follow(raw.$ref));
+      if (typeof raw.$ref === 'string') visit(this.#follow(raw.$ref), isOrNull);
       if (typeof raw.$ref === 'string' && this.#refStandsAlone) return;
-      for (const included of [...(raw.allOf ?? []), this.orNull(raw, 'anyOf'), this.orNull(raw, 'oneOf')])
-        visit(included);
+      for (const branch of raw.allOf ?? []) visit(branch, isOrNull || raw.nullable === true);
+      for (const keyword of ['anyOf', 'oneOf']) visit(this.orNull(raw, keyword), true);
     };
-    raws.forEach(visit);
-    const says = [...found].filter(
-      (raw) => typeof raw.$ref !== 'string' || (!this.#refStandsAlone && Object.keys(raw).length > 1),
-    );
-    if (found.size && !says.length) throw new SpecError(`${this.file}: a $ref only leads back to itself`);
+    for (const raw of raws) visit(raw, false);
+    const says = new Map([...found].filter(([raw]) => !this.#isBareRef(raw)));
+    if (found.size && !says.size) throw new SpecError(`${this.file}: a $ref only leads back to itself`);
     return says;
   }
 
+  allowsNull(raw: Raw): boolean | undefined {
+    if (raw.nullable === true || this.orNull(raw, 'anyOf') || this.orNull(raw, 'oneOf')) return true;
+    return raw.type === undefined ? undefined : [raw.type].flat().includes('null');
+  }
+
   orNull(raw: Raw, keyword: string): Raw | undefined {
+    if (keyword !== 'anyOf' && keyword !== 'oneOf') return undefined;
     const branches: Raw[] = raw[keyword] ?? [];
-    const rest = branches.filter((branch) => branch.type !== 'null' && branch.const !== null);
-    const [other] = rest;
-    if (!other || rest.length > 1 || branches.length === 1) return undefined;
+    const [other, ...more] = branches.filter((branch) => branch.type !== 'null' && branch.const !== null);
+    if (!other || more.length || branches.length === 1) return undefined;
     // null would match both branches, so oneOf rejects it
-    const target = this.deref(other, true);
-    const isTwice = keyword === 'oneOf' && (target.nullable === true || [target.type].flat().includes('null'));
-    return isTwice ? undefined : other;
+    return keyword === 'oneOf' && this.allowsNull(this.deref(other, true)) ? undefined : other;
   }
 
   withSubtypes(part: Raw): Json {
@@ -315,31 +131,33 @@ export class Spec {
     const places: Raw = { path: group(), query: group(), header: group(), cookie: group() };
     for (const index of pathParameters.keys()) put(places.path, `${index}`, { [STYLE]: 'simple' }, true);
     for (const written of [...(item.parameters ?? []), ...(raw.parameters ?? [])]) {
-      const parameter = this.deref(written);
-      const { in: place, name, content } = parameter;
+      const { in: place, name, schema, content, required, style: said, explode } = this.deref<Raw>(written);
       if (place === 'header' && /^(accept|content-type|authorization)$/i.test(name)) continue;
       if (!places[place]) throw new SpecError(`${this.file}: parameters in ${place} are not supported (${name})`);
       const key = place === 'path' ? `${pathParameters.indexOf(name)}` : place === 'header' ? name.toLowerCase() : name;
-      const style = parameter.style ?? (place === 'query' || place === 'cookie' ? 'form' : 'simple');
-      const exploded = parameter.explode ?? style === 'form';
-      const schema = { allOf: [parameter.schema], [STYLE]: exploded ? `${style}, exploded` : style, content };
-      put(places[place], key, schema, parameter.required);
+      const style = said ?? (place === 'query' || place === 'cookie' ? 'form' : 'simple');
+      const isExploded = explode ?? style === 'form';
+      put(
+        places[place],
+        key,
+        { allOf: [schema], [STYLE]: isExploded ? `${style}, exploded` : style, content },
+        required,
+      );
     }
     const request = group();
     for (const [place, properties] of Object.entries(places)) put(request, place, properties, true);
     const body = this.deref(raw.requestBody);
     if (body) put(request, 'body', { [MEDIA]: body.content ?? {} }, body.required);
+    const responses = Object.entries<Raw>(raw.responses ?? {}).map(([status, response]): [string, Schema] => [
+      status.replace(/xx$/, 'XX'),
+      this.#response(this.deref(response)),
+    ]);
     return {
       name: `${method.toUpperCase()} ${path}`,
       path,
       pathParameters,
       request: this.schema([request], 'request', true),
-      responses: new Map(
-        Object.entries<Raw>(raw.responses ?? {}).map(([status, response]) => [
-          status.toLowerCase() === 'default' ? 'default' : status.toUpperCase(),
-          this.#response(this.deref(response)),
-        ]),
-      ),
+      responses: new Map(responses),
       security: this.#security(raw.security ?? this.#root.security ?? []),
       callbacks: raw.callbacks,
     };
@@ -371,15 +189,15 @@ export class Spec {
   #read(file: string): Raw {
     const known = this.#files.get(file);
     if (known) return known;
-    let root: unknown;
+    let root: Raw;
     try {
       root = parse(readFileSync(file, 'utf8'));
     } catch (error) {
       throw new SpecError(`Cannot read ${file}: ${(error as Error).message}`);
     }
-    if (!isObject(root)) throw new SpecError(`${file} is not an OpenAPI document`);
+    if (typeof root !== 'object' || root === null) throw new SpecError(`${file} is not an OpenAPI document`);
     this.#files.set(file, root);
-    makeRefsAbsolute(root, file);
+    prepare(root, file);
     return root;
   }
 
@@ -394,10 +212,8 @@ export class Spec {
     return node;
   }
 
-  #id(part: Raw): number {
-    const id = this.#ids.get(part) ?? this.#nextId++;
-    this.#ids.set(part, id);
-    return id;
+  #isBareRef(raw: Raw): boolean {
+    return typeof raw.$ref === 'string' && (this.#refStandsAlone || Object.keys(raw).length === 1);
   }
 }
 
@@ -407,9 +223,8 @@ export const responseKey = (responses: Map<string, Schema>, status: string): str
 export const mediaFor = (media: Map<string, Schema>, type: string): Schema | undefined => {
   const covers = (range: string, name: string) =>
     range.endsWith('*') && name.startsWith(range.replace(/(\*\/)?\*$/, ''));
-  const names = [type, ...media.keys()];
-  const match = names.find((name) => media.has(name) && (name === type || covers(name, type) || covers(type, name)));
-  return match === undefined ? undefined : media.get(match);
+  const other = [...media.keys()].find((name) => covers(name, type) || covers(type, name));
+  return media.get(type) ?? (other === undefined ? undefined : media.get(other));
 };
 
 export const operationKey = (name: string): string => {
@@ -436,11 +251,20 @@ const pathPattern = (path: string): RegExp => {
   return new RegExp(`^${literals.join('[^/]+')}$`);
 };
 
-const makeRefsAbsolute = (node: unknown, file: string): void => {
+function prepare(node: Raw, file: string): void {
   if (typeof node !== 'object' || node === null) return;
-  if (isObject(node) && typeof node.$ref === 'string' && !IS_URL.test(node.$ref)) {
+  if (typeof node.$ref === 'string' && !IS_URL.test(node.$ref)) {
     const [target, pointer = ''] = node.$ref.split('#');
     node.$ref = `${target ? resolve(dirname(file), target) : file}#${pointer}`;
   }
-  for (const child of Object.values(node)) makeRefsAbsolute(child, file);
-};
+  // normalize the exclusive bounds of OpenAPI 3.0
+  for (const [bound, exclusive] of [
+    ['minimum', 'exclusiveMinimum'],
+    ['maximum', 'exclusiveMaximum'],
+  ] as const) {
+    if (node[exclusive] !== true || node[bound] === undefined) continue;
+    node[exclusive] = node[bound];
+    delete node[bound];
+  }
+  for (const child of Object.values(node)) prepare(child, file);
+}

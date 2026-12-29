@@ -1,6 +1,7 @@
 import { type Change, compareSpecs, covers, isSame } from './compare.ts';
-import { operationKey, type Spec, sameValue } from './spec.ts';
-import { callsTo, type Facts, parentOf, steps, type Usage } from './usage.ts';
+import { sameValue } from './schema.ts';
+import { operationKey, type Spec } from './spec.ts';
+import { callsTo, type Facts, parentOf, steps, type Usage, UsageError } from './usage.ts';
 
 export interface Hit {
   consumer: string;
@@ -20,17 +21,26 @@ export interface Report {
 }
 
 export function check(before: Spec, after: Spec, usages: Usage[], publicPaths: string[]): Report {
-  const isPublic = publicPaths.map(globPattern);
+  const notes = notCompared(before, after);
+  for (const { consumer, operations } of usages) {
+    const unknown = Object.keys(operations).filter((name) => !before.operations.has(operationKey(name)));
+    if (unknown.length === Object.keys(operations).length) {
+      // otherwise the wrong document would look like a change without impact
+      throw new UsageError(
+        `nothing that ${consumer} calls is in ${before.file}: is that the document it was recorded with, and does the ` +
+          'path start in the same place?',
+      );
+    }
+    notes.push(...unknown.map((name) => `${consumer} calls ${name}, which ${before.file} does not describe`));
+  }
+  const patterns = publicPaths.map(globPattern);
   const findings = compareSpecs(before, after, usages).map((change) => ({
     ...change,
     hits: usages.flatMap((usage) => hitOn(change, usage) ?? []),
-    isPublic: isPublic.some((pattern) => pattern.test(change.operation.path)),
+    isPublic: patterns.some((pattern) => pattern.test(change.operation.path)),
   }));
-  return {
-    breaking: findings.filter(({ kind }) => kind !== 'added'),
-    additions: findings.filter(({ kind, hits }) => kind === 'added' && hits.length),
-    notes: [...unknownCalls(before, usages), ...notCompared(before, after)],
-  };
+  const breaking = findings.filter(({ kind }) => kind !== 'added');
+  return { breaking, additions: findings.filter(({ kind, hits }) => kind === 'added' && hits.length), notes };
 }
 
 export const isFailure = ({ breaking }: Report): boolean =>
@@ -39,13 +49,17 @@ export const isFailure = ({ breaking }: Report): boolean =>
 function hitOn({ operation, side, path, kind, values }: Change, usage: Usage): Hit | undefined {
   const calls = callsTo(operationKey(operation.name), usage);
   if (!calls) return undefined;
-  const hit = (how: string, test: string): Hit => ({ consumer: usage.consumer, how, test });
+  const hit = (how: string, test: string | undefined) =>
+    test === undefined ? undefined : { consumer: usage.consumer, how, test };
 
   if (side !== 'request') {
+    if (path === '' && kind === 'added') return hit('calls it', calls.test);
     const seen = Object.entries(calls.responses).filter(([status]) => covers(operation, side, status));
-    const tests = seen.map(([, reads]) => (path === '' ? (reads.status ?? calls.test) : findUse(reads, path)));
-    const test = tests.find((found) => found !== undefined);
-    return test === undefined ? undefined : hit(path === '' ? 'gets it' : 'reads it', test);
+    if (path === '') return seen[0] && hit('gets it', seen[0][1].status ?? calls.test);
+    return hit(
+      'reads it',
+      seen.map(([, reads]) => findUse(reads, path)).find((test) => test !== undefined),
+    );
   }
   if (path === '' || path.startsWith('path.')) return hit('calls it', calls.test);
   if (kind === 'required' || kind === 'default') {
@@ -53,13 +67,12 @@ function hitOn({ operation, side, path, kind, values }: Change, usage: Usage): H
     const isTop = owner === path || /^(query|header|cookie)$/.test(owner);
     const chance = isTop ? calls.test : findUse(calls.sends, owner);
     const leftOut = calls.omits[path];
-    if (chance === undefined || (path in calls.sends && leftOut === undefined)) return undefined;
-    return hit('leaves it out', leftOut ?? chance);
+    const isAlwaysSent = path in calls.sends && leftOut === undefined;
+    return chance === undefined || isAlwaysSent ? undefined : hit('leaves it out', leftOut ?? chance);
   }
-  const test = findUse(calls.sends, path);
   const sent = calls.values[path];
   const isSpared = values && sent && !sent.some((value) => values.some((gone) => sameValue(value, gone, true)));
-  return test === undefined || isSpared ? undefined : hit('sends it', test);
+  return isSpared ? undefined : hit('sends it', findUse(calls.sends, path));
 }
 
 const findUse = (facts: Facts, changed: string): string | undefined =>
@@ -71,18 +84,10 @@ function touches(used: string[], changed: string[]): boolean {
     const own = used[index];
     if (own === '**') return true;
     if (own === '*') return index === changed.length - 1;
-    const isSameStep = own === step || (own === '{}' && step.startsWith('.'));
-    if (!isSameStep) return false;
+    if (own !== step && !(own === '{}' && step.startsWith('.'))) return false;
   }
   return true;
 }
-
-const unknownCalls = (before: Spec, usages: Usage[]): string[] =>
-  usages.flatMap(({ consumer, operations }) =>
-    Object.keys(operations)
-      .filter((name) => !before.operations.has(operationKey(name)))
-      .map((name) => `${consumer} calls ${name}, which ${before.file} does not describe`),
-  );
 
 function notCompared(before: Spec, after: Spec): string[] {
   const notes = isSame(before.webhooks, after.webhooks, [before, after]) ? [] : ['webhooks changed'];
@@ -90,13 +95,10 @@ function notCompared(before: Spec, after: Spec): string[] {
     const now = after.operations.get(key);
     if (now && !isSame(callbacks, now.callbacks, [before, after])) notes.push(`the callbacks of ${name} changed`);
   }
-  return notes.map((note) => `${note}: what an API calls is not compared`);
+  return notes.map((note) => `${note}, and are not compared`);
 }
 
 const globPattern = (glob: string): RegExp => {
-  const parts = glob.split(/(\*\*?)/).map((part) => {
-    if (part.startsWith('*')) return part === '**' ? '.*' : '[^/]*';
-    return part.replace(/[.+?^$(){}|[\]\\]/g, '\\$&');
-  });
-  return new RegExp(`^${parts.join('')}$`);
+  const quoted = glob.replace(/[.+?^$(){}|[\]\\]/g, '\\$&');
+  return new RegExp(`^${quoted.replace(/\*\*?/g, (stars) => (stars === '*' ? '[^/]*' : '.*'))}$`);
 };

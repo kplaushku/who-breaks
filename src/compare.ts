@@ -1,28 +1,10 @@
-import {
-  isWithin,
-  type Json,
-  mediaFor,
-  type Operation,
-  responseKey,
-  type Schema,
-  type Spec,
-  sameValue,
-} from './spec.ts';
+import { isWithin, type Json, type Schema, sameValue } from './schema.ts';
+import { mediaFor, type Operation, responseKey, type Spec } from './spec.ts';
 import { callsTo, field, steps, type Usage } from './usage.ts';
 
 export type Kind =
-  | 'removed'
-  | 'added'
-  | 'required'
-  | 'optional'
-  | 'nullable'
-  | 'type'
-  | 'values'
-  | 'limit'
-  | 'default'
-  | 'media type'
-  | 'credentials'
-  | 'block';
+  | ('removed' | 'added' | 'required' | 'optional' | 'nullable' | 'type' | 'values')
+  | ('limit' | 'default' | 'media type' | 'credentials' | 'block');
 
 interface Gap {
   path: string;
@@ -49,7 +31,7 @@ interface Place {
 export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change[] {
   const changes = new Map<string, Change>();
   for (const [key, operation] of before.operations) {
-    const add = (side: string, gaps: Iterable<Gap>): void => {
+    const add = (side: string, ...gaps: Gap[]): void => {
       for (const gap of gaps) {
         const path = gap.path.replace(/^path\.(\d+)/, (_, index) =>
           field('path', operation.pathParameters[index] ?? ''),
@@ -59,29 +41,27 @@ export function compareSpecs(before: Spec, after: Spec, usages: Usage[]): Change
     };
     const now = after.operations.get(key);
     if (!now) {
-      add('request', [{ path: '', kind: 'removed', detail: 'operation removed' }]);
+      add('request', { path: '', kind: 'removed', detail: 'operation removed' });
       continue;
     }
     if (!operation.security.every((held) => now.security.some((needed) => suffices(held, needed)))) {
-      add('request', [{ path: '', kind: 'credentials', detail: 'needs other credentials' }]);
+      add('request', { path: '', kind: 'credentials', detail: 'needs other credentials' });
     }
     const calls = usages.flatMap((usage) => callsTo(key, usage) ?? []);
     const sent = calls.flatMap(({ sends }) => Object.keys(sends));
-    add('request', compare(operation.request, now.request, true, sent));
+    add('request', ...compare(operation.request, now.request, true, sent));
     for (const status of new Set([...operation.responses.keys(), ...now.responses.keys()])) {
       const old = operation.responses.get(responseKey(operation.responses, status) ?? '');
       const current = now.responses.get(responseKey(now.responses, status) ?? '');
-      if (!old) continue;
-      if (!current) {
-        add(status, [{ path: '', kind: 'removed', detail: 'response removed' }]);
-        continue;
+      if (old && current) {
+        const seen = calls.flatMap(({ responses }) => Object.entries(responses));
+        const read = seen.flatMap(([code, reads]) => (covers(operation, status, code) ? Object.keys(reads) : []));
+        add(status, ...compare(old, current, false, read));
+      } else if (old) {
+        add(status, { path: '', kind: 'removed', detail: 'response removed' });
+      } else if (/^[23]/.test(status)) {
+        add(status, { path: '', kind: 'added', detail: 'response added' });
       }
-      const read = calls.flatMap(({ responses }) =>
-        Object.entries(responses).flatMap(([seen, reads]) =>
-          covers(operation, status, seen) ? Object.keys(reads) : [],
-        ),
-      );
-      add(status, compare(old, current, false, read));
     }
   }
   return [...changes.values()];
@@ -95,7 +75,7 @@ const suffices = (held: Map<string, string[]>, needed: Map<string, string[]>): b
     ([credential, scopes]) => scopes.every((scope) => held.get(credential)?.includes(scope)) && held.has(credential),
   );
 
-const compare = (old: Schema, now: Schema, isRequest: boolean, paths: string[]): Iterable<Gap> => {
+function compare(old: Schema, now: Schema, isRequest: boolean, paths: string[]): Iterable<Gap> {
   const used: Used = new Map();
   for (const path of paths) {
     let at = used;
@@ -106,7 +86,7 @@ const compare = (old: Schema, now: Schema, isRequest: boolean, paths: string[]):
     }
   }
   return gaps(old, now, { path: '', isRequest, used: [used], visited: new Set() });
-};
+}
 
 /** A gap is anything one side may send and the other does not expect. */
 function* gaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
@@ -122,8 +102,7 @@ function* gaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
     for (const [type, schema] of old.media) {
       const current = now.media && mediaFor(now.media, type);
       if (current) yield* gaps(schema, current, here);
-      else
-        yield { path, kind: 'media type', detail: `${isRequest ? 'no longer accepted' : 'no longer sent'} as ${type}` };
+      else yield { path, kind: 'media type', detail: `no longer ${isRequest ? 'accepted' : 'sent'} as ${type}` };
     }
     return;
   }
@@ -137,33 +116,24 @@ function* gaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
     return;
   }
 
-  if (accepted.values) {
-    const known = accepted.values;
-    const values = sent.values?.filter((value) => !known.some((other) => sameValue(value, other, accepted.text)));
-    if (!values) {
-      const list = known.map((value) => JSON.stringify(value)).join(', ');
-      yield {
-        path,
-        kind: 'values',
-        detail: isRequest ? `is now limited to ${list}` : `is no longer limited to ${list}`,
-      };
-    } else if (values.length) {
-      const list = values.map((value) => JSON.stringify(value)).join(', ');
-      yield { path, kind: 'values', values, detail: isRequest ? `no longer accepts ${list}` : `can now be ${list}` };
-    }
+  const known = accepted.values;
+  const values = sent.values?.filter((value) => !known?.some((other) => sameValue(value, other, accepted.text)));
+  const list = (known && values ? values : known)?.map((value) => JSON.stringify(value)).join(', ');
+  if (known && !values) {
+    yield { path, kind: 'values', detail: `is ${isRequest ? 'now' : 'no longer'} limited to ${list}` };
+  } else if (known && values?.length) {
+    yield { path, kind: 'values', values, detail: isRequest ? `no longer accepts ${list}` : `can now be ${list}` };
   }
 
   for (const [keyword, limit] of accepted.limits) {
     if (isWithin(keyword, sent.limits.get(keyword), limit)) continue;
-    const [from, to] = [old, now].map((schema) => JSON.stringify(schema.limits.get(keyword)) ?? 'nothing');
+    const [from, to] = [old, now].map(({ limits }) => JSON.stringify(limits.get(keyword)) ?? 'nothing');
     yield { path, kind: 'limit', detail: `changed ${keyword} from ${from} to ${to}` };
   }
 
-  for (const keyword of new Set([...old.blocks, ...now.blocks].map(([name]) => name))) {
-    const [a, b] = [old, now].map(({ blocks }) =>
-      blocks.filter(([name]) => name === keyword).map(([, value]) => value),
-    );
-    if (!isSame(a, b, [old.spec, now.spec])) yield { path, kind: 'block', detail: `changed inside ${keyword}` };
+  for (const keyword of new Set([...old.blocks.keys(), ...now.blocks.keys()])) {
+    if (isSame(old.blocks.get(keyword), now.blocks.get(keyword), [old.spec, now.spec])) continue;
+    yield { path, kind: 'block', detail: `changed inside ${keyword}` };
   }
 
   if (sent.types.has('array')) yield* gaps(old.items, now.items, into(here, '[]'));
@@ -193,18 +163,17 @@ function* fieldGaps(old: Schema, now: Schema, place: Place): Generator<Gap> {
     const wasRequired = old.required.has(name);
     if (isRequest && isRequired && !wasRequired) {
       yield { path, kind: 'required', detail: before ? 'is now required' : 'is new and required' };
-    } else if (!known && (!isRequest || inside.used.length)) {
-      yield { path, kind: 'added', detail: 'added' };
     }
+    if (!known && (!isRequest || inside.used.length)) yield { path, kind: 'added', detail: 'added' };
     if (!isRequest && wasRequired && !isRequired) yield { path, kind: 'optional', detail: 'can now be missing' };
-    if (
-      isRequest &&
-      !isRequired &&
-      before?.default !== undefined &&
-      !sameValue(before.default, after.default ?? null)
-    ) {
-      const [from, to] = [before, after].map((schema) => JSON.stringify(schema.default) ?? 'nothing');
-      yield { path, kind: 'default', detail: `changed default from ${from} to ${to}` };
+    if (isRequest && !isRequired && before?.default !== undefined && !sameValue(before.default, after.default)) {
+      const to = JSON.stringify(after.default) ?? 'nothing';
+      yield { path, kind: 'default', detail: `changed default from ${JSON.stringify(before.default)} to ${to}` };
+    }
+    if (now.forbidden.has(name) && !old.forbidden.has(name)) {
+      yield { path, kind: 'removed', detail: 'forbidden by another branch of allOf' };
+    } else if (old.forbidden.has(name) && !now.forbidden.has(name) && !isRequest) {
+      yield { path, kind: 'added', detail: 'no longer forbidden by another branch of allOf' };
     }
     if (known) yield* gaps(known, after, inside);
   }
@@ -238,8 +207,7 @@ const acceptsType = ({ types, text }: Schema, type: string): boolean =>
   // any number is a valid string in a URL
   (text && (type === 'null' || (types.has('string') && /^(integer|number|boolean)$/.test(type))));
 
-const typeNames = ({ types }: Schema): string =>
-  types.size > 5 ? 'anything' : [...types].sort().join(' or ') || 'nothing';
+const typeNames = ({ types }: Schema): string => (types.size > 5 ? 'anything' : [...types].sort().join(' or '));
 
 const NOTES = /^(description|title|summary|examples?|deprecated|externalDocs|xml|\$comment|x-.*)$/;
 const MAPS = /^(properties|patternProperties|dependentSchemas|dependentRequired|dependencies|mapping|\$defs)$/;
