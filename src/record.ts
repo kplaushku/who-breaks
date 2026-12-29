@@ -24,7 +24,7 @@ export interface RecordOptions {
 /** Wraps fetch and records what is sent and read. */
 export function recordUsage(fetch: Fetch, options: RecordOptions): Fetch {
   const { consumer } = options;
-  const spec = new Spec(options.spec);
+  const spec = specAt(resolve(options.spec));
   const base = options.baseUrl === undefined ? undefined : new URL(options.baseUrl);
   const file = resolve(options.out);
   const testName = () => options.test?.() ?? currentTest();
@@ -76,6 +76,13 @@ export function recordUsage(fetch: Fetch, options: RecordOptions): Fetch {
     return watchResponse(response, media, (path) => addRead(operation, status, path));
   };
 }
+
+const specs = new Map<string, Spec>();
+const specAt = (file: string): Spec => {
+  const spec = specs.get(file) ?? new Spec(file);
+  specs.set(file, spec);
+  return spec;
+};
 
 function currentTest(): string {
   const runner = process.getBuiltinModule('node:test') as { getTestContext?: () => { fullName: string } | undefined };

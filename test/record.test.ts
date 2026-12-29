@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { suite, test } from 'node:test';
 import { recordUsage } from '../src/index.ts';
 import { readUsage } from '../src/usage.ts';
@@ -15,6 +16,13 @@ const spec = documentFile({
   },
 });
 const settings = (out = temporaryFile('usage.json')) => ({ consumer: 'web-shop', spec, out });
+
+test('reads the document once, however often fetch is wrapped', () => {
+  const file = documentFile({ openapi: '3.1.0', paths: { '/x': { get: ok } } });
+  recordUsage(async () => Response.json({}), { ...settings(), spec: file });
+  writeFileSync(file, 'no longer a document');
+  assert.doesNotThrow(() => recordUsage(async () => Response.json({}), { ...settings(), spec: file }));
+});
 
 test('finds the operation behind a URL', async () => {
   const options = settings();
